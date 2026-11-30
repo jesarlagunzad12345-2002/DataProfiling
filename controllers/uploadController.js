@@ -60,6 +60,25 @@ async function removeRejectedUpload(filePath) {
   }
 }
 
+async function redirectIfAlreadyUploaded(req, res, next) {
+  const submissionToken = req.query && req.query.uploadToken;
+  if (typeof submissionToken !== 'string' || !UPLOAD_TOKEN_PATTERN.test(submissionToken)) {
+    return next();
+  }
+
+  try {
+    const existingUploadId = await uploadModel.getUploadIdBySubmissionToken(
+      req.session.user.id,
+      submissionToken
+    );
+    if (!existingUploadId) return next();
+    req.resume();
+    return res.redirect('/uploads');
+  } catch (error) {
+    return next(error);
+  }
+}
+
 async function postUpload(req, res, next) {
   if (!req.file) {
     return getUploads(req, res, { errorMessage: 'Choose a workbook to upload.' });
@@ -268,4 +287,10 @@ function parseMappingForPreview(value, columnCount) {
   }
 }
 
-module.exports = { getUploads, postUpload, getUploadPreview, postSaveColumnMapping };
+module.exports = {
+  getUploads,
+  redirectIfAlreadyUploaded,
+  postUpload,
+  getUploadPreview,
+  postSaveColumnMapping
+};

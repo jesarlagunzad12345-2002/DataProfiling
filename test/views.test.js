@@ -136,6 +136,7 @@ test('upload and worksheet preview screens render with empty and populated state
   });
   assert.match(uploadsHtml, /name="workbook"/);
   assert.match(uploadsHtml, /No workbooks yet/);
+  assert.match(uploadsHtml, /action="\/uploads\?uploadToken=123e4567-e89b-42d3-a456-426614174000"/);
   assert.match(uploadsHtml, /name="_csrf" value="token"/);
   assert.match(uploadsHtml, /name="uploadToken" value="123e4567-e89b-42d3-a456-426614174000"/);
   assert.match(uploadsHtml, /data-upload-submit/);

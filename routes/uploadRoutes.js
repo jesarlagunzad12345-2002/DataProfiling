@@ -20,6 +20,7 @@ router.post(
     }
     return next();
   },
+  uploadController.redirectIfAlreadyUploaded,
   uploadLimiter,
   (req, res, next) => workbookUpload.single('workbook')(req, res, (error) => {
     if (!error) return next();

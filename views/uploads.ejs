@@ -7,7 +7,7 @@
 <% if (successMessage) { %><div class="alert alert-success" role="status"><%= successMessage %></div><% } %>
 <section class="panel upload-panel">
   <div class="panel-heading"><div><h2>Upload a workbook</h2><p>Supported formats: .xlsx and .xls · Maximum size: configured by your administrator</p></div><span class="upload-badge"><i data-lucide="lock-keyhole"></i> Private upload</span></div>
-  <form action="/uploads" method="post" enctype="multipart/form-data" class="upload-form">
+  <form action="/uploads?uploadToken=<%= uploadToken %>" method="post" enctype="multipart/form-data" class="upload-form">
     <input type="hidden" name="_csrf" value="<%= csrfToken %>">
     <input type="hidden" name="uploadToken" value="<%= uploadToken %>">
     <label class="drop-zone" for="workbook">

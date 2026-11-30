@@ -80,3 +80,28 @@ test('a repeated upload submission token does not create another upload record',
   assert.match(req.session.notice, /already received/);
   await assert.rejects(fs.access(filePath), { code: 'ENOENT' });
 });
+
+test('a previously saved submission redirects before it can hit the upload rate limit', async (t) => {
+  const submissionToken = '123e4567-e89b-42d3-a456-426614174000';
+  let redirectPath;
+  let resumed = false;
+  t.mock.method(pool, 'execute', async (sql, parameters) => {
+    assert.match(sql, /submission_token/);
+    assert.deepEqual(parameters, [7, submissionToken]);
+    return [[{ id: 42 }], []];
+  });
+
+  await uploadController.redirectIfAlreadyUploaded({
+    query: { uploadToken: submissionToken },
+    session: { user: { id: 7 } },
+    resume() { resumed = true; }
+  }, {
+    redirect(location) { redirectPath = location; }
+  }, (error) => {
+    if (error) throw error;
+    assert.fail('A saved submission should not continue to the rate limiter.');
+  });
+
+  assert.equal(redirectPath, '/uploads');
+  assert.equal(resumed, true);
+});
