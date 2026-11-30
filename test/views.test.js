@@ -218,6 +218,19 @@ test('profiling setup and results render saved analysis data with escaped workbo
       country_inconsistent: false
     }],
     duplicateDetails: {},
+    anomalyDetails: {
+      2: [{
+        id: 19,
+        column_name: 'Email',
+        anomaly_type: 'invalid_email',
+        severity: 'High',
+        originalValue: '<bad>',
+        reason: 'Email format needs review.',
+        suggestedCorrection: null,
+        status: 'pending'
+      }]
+    },
+    anomalySummary: { total: 1, critical: 0, high: 1, medium: 0, low: 0, informational: 0, pending: 1, exceptions: 0 },
     issue: 'all',
     recordPage: 1,
     recordPageCount: 1,
@@ -227,6 +240,10 @@ test('profiling setup and results render saved analysis data with escaped workbo
   assert.match(resultsHtml, /Column completeness/);
   assert.match(resultsHtml, /href="\/review\?upload=8"/);
   assert.match(resultsHtml, /Missing<\/span>/);
+  assert.match(resultsHtml, /Anomaly findings/);
+  assert.match(resultsHtml, /Accept suggestion/);
+  assert.match(resultsHtml, /&lt;bad&gt;/);
+  assert.doesNotMatch(resultsHtml, /<small>Original: <bad><\/small>/);
   assert.match(resultsHtml, /&lt;script&gt;bad\.xlsx&lt;\/script&gt;/);
   assert.doesNotMatch(resultsHtml, /<script>bad\.xlsx<\/script>/);
 });

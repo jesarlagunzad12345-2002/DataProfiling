@@ -46,7 +46,7 @@ If `data_app` already exists and will execute the schema itself, run the grant a
 3. Execute the script, then refresh **SCHEMAS**.
 4. Confirm the database `data_profiling_platform` and tables `users`, `uploads`, and `worksheets` exist.
 
-At app startup, `express-mysql-session` creates the `user_sessions` table. Run the current `database/schema.sql` as a MySQL administrator after each database-schema update; it adds missing feature tables without replacing existing data. The application remains available if feature tables are missing, but those features stay disabled until the schema is applied and the app is restarted.
+At app startup, `express-mysql-session` creates the `user_sessions` table. For a fresh database, run `database/schema.sql`. For an existing database, run each applicable incremental migration in phase order; `CREATE TABLE IF NOT EXISTS` does not add columns to existing tables. The application remains available if feature tables are missing, but those features stay disabled until the migrations are applied and the app is restarted.
 
 ## 3. Configure and run
 
@@ -95,10 +95,10 @@ For development auto-restart, use `npm run dev`.
 ## Phase 2 profiling
 
 1. Apply [`database/schema.sql`](./database/schema.sql) in Workbench before using Data Profiling. Run it as a MySQL administrator. The Phase 2 tables are created with `IF NOT EXISTS`; existing Phase 1 uploads are retained. The server keeps Phase 1 pages available if the tables are missing, while Data Profiling displays a setup-required message. If `data_app` has an access-denied error at runtime, connect as an administrator and run the `GRANT` statement in [Create a Workbench connection](#1-create-a-workbench-connection).
-2. Sign in, open **Data Profiling**, choose one of your uploaded worksheets, and confirm the header-row and column mappings.
+2. Sign in, open **Data Profiling**, choose one of your uploaded worksheets, and confirm the header-row and column mappings, including company and contact-name fields when available.
 3. Configure exact-duplicate matching by selecting all columns or a subset. Phone and email duplicates are separately compared when those columns are mapped.
 4. Start profiling. Runs are processed in the background; the results page refreshes while queued or processing.
-5. Review the saved summary, column completeness, missing-cell highlights, issues, duplicate groups, and suggested standardizations. Suggestions are separate from the original values and are not applied to the workbook.
+5. Review the saved summary, column completeness, missing-cell highlights, issues, duplicate groups, anomaly findings, and suggested standardizations. Review decisions are audited; suggestions are separate from original values and are never applied to the workbook automatically.
 
 The profiler streams `.xlsx` worksheet rows and writes results in batches. Legacy `.xls` processing uses whole-workbook parsing and is limited to 10 MB by default; set `PROFILE_XLS_MAX_SIZE_MB` to a numeric value from 1 through 50 to adjust that cap. The process-local background queue allows ten waiting runs; if the server restarts during a run, the run is marked failed and can be started again.
 
@@ -111,6 +111,8 @@ The profiler streams `.xlsx` worksheet rows and writes results in batches. Legac
 | `profiling_records` | Original row snapshots, missing-cell indexes, issue flags, and separate suggestions |
 | `profiling_duplicate_groups` | Exact, normalized phone, or normalized email duplicate groups |
 | `profiling_duplicate_members` | Record membership and matching row references for each duplicate group |
+| `profiling_anomalies` | Context-aware anomaly findings, original values, suggested corrections, severity, and review status |
+| `profiling_anomaly_audit` | Accept, reject, dismiss, and legitimate-exception decisions |
 | `manipulation_jobs` | User-owned working-copy name and current revision for each upload |
 | `manipulation_history` | Submitted operations, user, timestamp, status, and undo relationship |
 | `manipulation_cell_changes` | Cell references and original/modified values for every recorded operation |
@@ -119,6 +121,10 @@ The profiler streams `.xlsx` worksheet rows and writes results in batches. Legac
 | `excel_exports` | Export owner, source upload, type/filter, stored filename, row/change summary, creation time, and expiration |
 
 Duplicate fingerprints are HMACs scoped to a profiling run; profiling never updates the original upload. Address parsing is deliberately limited to supported, delimited formats and reports ambiguity rather than filling unknown components. Country aliases use a local ISO country dataset and do not call online enrichment services.
+
+### Phase 9 anomaly detection
+
+For an existing database with Phase 8 already applied, execute [`database/phase9-anomaly-detection.sql`](./database/phase9-anomaly-detection.sql) in Workbench, then restart the app. Findings use the worksheet's actual header names and selected field mappings; they do not impose a new column order or rewrite imported data. Numeric distribution outliers are low-severity review prompts, and accepted exceptions remain recorded in the anomaly audit history.
 
 ## Phase 3 Word Manipulation
 

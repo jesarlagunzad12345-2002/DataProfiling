@@ -25,6 +25,16 @@ function buildDashboardCharts(data) {
         totals.country_inconsistency_count
       ]
     },
+    anomalies: {
+      labels: ['Critical', 'High', 'Medium', 'Low', 'Informational'],
+      values: [
+        Number(data.anomalyStats && data.anomalyStats.critical_anomaly_count || 0),
+        Number(data.anomalyStats && data.anomalyStats.high_anomaly_count || 0),
+        Number(data.anomalyStats && data.anomalyStats.medium_anomaly_count || 0),
+        Number(data.anomalyStats && data.anomalyStats.low_anomaly_count || 0),
+        Number(data.anomalyStats && data.anomalyStats.informational_anomaly_count || 0)
+      ]
+    },
     uploads: {
       labels: data.activityDates,
       values: data.activityDates.map((date) => data.uploadActivity.get(date) || 0)
@@ -81,7 +91,7 @@ async function getDashboard(req, res, next) {
       activePage: 'dashboard',
       summary,
       recentUploads: uploads,
-      charts: buildDashboardCharts(data),
+      charts: buildDashboardCharts({ ...data, anomalyStats: summary }),
       profilingReady: readiness.profilingReady
     });
   } catch (error) {

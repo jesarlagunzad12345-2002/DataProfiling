@@ -5,6 +5,7 @@ const { iterateWorksheetRows } = require('./excelStreamService');
 const { validatePhone } = require('./phoneService');
 const { parseAddress } = require('./addressParser');
 const { standardizeCountry } = require('./countryService');
+const { detectAnomalies } = require('./anomalyService');
 const { normalizeCellValue, WorkbookValidationError } = require('./excelService');
 
 const BATCH_SIZE = 200;
@@ -132,6 +133,7 @@ function profileRecord(values, excelRowNumber, columns, options, salt) {
 
   const suggestions = {};
   const issues = { missingColumnIndexes };
+  const anomalies = detectAnomalies(values, options);
   let invalidPhone = false;
   let suspiciousPhone = false;
   let addressIssue = false;
@@ -240,6 +242,7 @@ function profileRecord(values, excelRowNumber, columns, options, salt) {
     originalValues: values,
     suggestions,
     issues,
+    anomalies,
     missingCount: missingColumnIndexes.length,
     invalidPhone,
     suspiciousPhone,
@@ -259,6 +262,36 @@ function recordValues(rowValues, columnCount) {
   return Array.from({ length: columnCount }, (_, index) =>
     normalizeCellValue(rowValues && rowValues[index + 1])
   );
+}
+
+function numericValue(value) {
+  const text = normalizeCellValue(value).trim();
+  if (!text || !/^[+-]?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(text)) return null;
+  const number = Number(text.replace(/,/g, ''));
+  return Number.isFinite(number) ? number : null;
+}
+
+function observeNumericValue(stats, value) {
+  const number = numericValue(value);
+  if (number === null) {
+    stats.otherCount += 1;
+    return;
+  }
+  stats.count += 1;
+  const delta = number - stats.mean;
+  stats.mean += delta / stats.count;
+  stats.squaredDeviation += delta * (number - stats.mean);
+}
+
+function getNumericDistributionOutlier(value, stats) {
+  const observed = stats.count + stats.otherCount;
+  if (stats.count < 8 || !observed || stats.count / observed < 0.9 || stats.count < 2) return null;
+  const deviation = Math.sqrt(stats.squaredDeviation / (stats.count - 1));
+  if (!deviation) return null;
+  const number = numericValue(value);
+  if (number === null) return null;
+  const zScore = Math.abs(number - stats.mean) / deviation;
+  return zScore >= 4 ? zScore : null;
 }
 
 async function writeBatch(connection, runId, batch, processedRecords) {
@@ -291,6 +324,7 @@ async function profileWorksheet({ runId, filePath, worksheetIndex, columnCount, 
   let batchBytes = 0;
   let totalRecords = 0;
   let headerSkipped = !options.hasHeaderRow;
+  const numericStats = columns.map(() => ({ count: 0, otherCount: 0, mean: 0, squaredDeviation: 0 }));
 
   try {
     for await (const row of iterateWorksheetRows(filePath, worksheetIndex)) {
@@ -303,6 +337,10 @@ async function profileWorksheet({ runId, filePath, worksheetIndex, columnCount, 
       if (values.every((value) => value.trim() === '')) continue;
 
       totalRecords += 1;
+      values.forEach((value, index) => {
+        if (isMissingValue(value)) return;
+        observeNumericValue(numericStats[index], value);
+      });
       const record = profileRecord(values, row.rowNumber, columns, options, salt);
       const recordBytes = Buffer.byteLength(JSON.stringify(record), 'utf8');
       if (batch.length && (batch.length >= BATCH_SIZE || batchBytes + recordBytes > MAX_BATCH_BYTES)) {
@@ -324,6 +362,50 @@ async function profileWorksheet({ runId, filePath, worksheetIndex, columnCount, 
     connection.release();
   }
 
+  const distributionColumns = numericStats.map((stats, index) => {
+    const observed = stats.count + stats.otherCount;
+    return {
+      index,
+      stats,
+      eligible: stats.count >= 8 && observed > 0
+        && stats.count / observed >= 0.9 && stats.squaredDeviation > 0
+    };
+  }).filter((column) => column.eligible);
+
+  if (distributionColumns.length) {
+    let findings = [];
+    let secondHeaderSkipped = !options.hasHeaderRow;
+    for await (const row of iterateWorksheetRows(filePath, worksheetIndex)) {
+      const values = recordValues(row.values, columnCount);
+      if (!secondHeaderSkipped && values.every((value) => value.trim() === '')) continue;
+      if (!secondHeaderSkipped) {
+        secondHeaderSkipped = true;
+        continue;
+      }
+      if (values.every((value) => value.trim() === '')) continue;
+
+      for (const column of distributionColumns) {
+        const zScore = getNumericDistributionOutlier(values[column.index], column.stats);
+        if (zScore === null) continue;
+        findings.push({
+          excelRowNumber: row.rowNumber,
+          columnIndex: column.index,
+          columnName: labels[column.index],
+          originalValue: values[column.index],
+          type: 'numeric_distribution_outlier',
+          severity: 'Low',
+          reason: `Numeric value is ${zScore.toFixed(1)} standard deviations from this column's observed mean. It may be a valid extreme value; review the context.`,
+          suggestedCorrection: null
+        });
+        if (findings.length >= 200) {
+          await profilingModel.insertAdditionalAnomalies(runId, findings);
+          findings = [];
+        }
+      }
+    }
+    if (findings.length) await profilingModel.insertAdditionalAnomalies(runId, findings);
+  }
+
   await profilingModel.completeRun({ runId, columns, totalRecords });
 }
 
@@ -331,6 +413,9 @@ module.exports = {
   profileWorksheet,
   profileRecord,
   isMissingValue,
+  numericValue,
+  observeNumericValue,
+  getNumericDistributionOutlier,
   createFingerprint,
   normalizeText,
   normalizeCompany,

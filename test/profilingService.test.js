@@ -5,7 +5,15 @@ const path = require('node:path');
 const test = require('node:test');
 const ExcelJS = require('exceljs');
 const legacyXlsx = require('@e965/xlsx');
-const { profileRecord, isMissingValue, compareDuplicateRecords } = require('../services/profilingService');
+const {
+  profileRecord,
+  isMissingValue,
+  compareDuplicateRecords,
+  numericValue,
+  observeNumericValue,
+  getNumericDistributionOutlier
+} = require('../services/profilingService');
+const { detectAnomalies } = require('../services/anomalyService');
 const { validatePhone } = require('../services/phoneService');
 const { standardizeCountry, getCountryOptions } = require('../services/countryService');
 const { parseAddress } = require('../services/addressParser');
@@ -95,6 +103,83 @@ test('scores near duplicates without overwriting originals and rejects weak fals
     { high: 80, medium: 60, low: 40 }
   );
   assert.equal(unrelated, null);
+});
+
+test('detects field-aware anomalies without flagging valid unusual values as invalid', () => {
+  const options = {
+    columnNames: ['Company Name', 'Email Address', 'Phone Number', 'Country', 'Street Address', 'Revenue', 'Notes'],
+    companyColumn: 0,
+    emailColumn: 1,
+    phoneColumn: 2,
+    countryColumn: 3,
+    addressColumn: 4,
+    nameColumn: null,
+    defaultCountry: null
+  };
+  const unusualButValid = detectAnomalies([
+    '東京株式会社',
+    "o'hara+tag@example.travel",
+    '+44 20 7946 0018',
+    'GB',
+    'Unit 4, 10 Downing Street, London',
+    '1250',
+    'A'
+  ], options);
+  assert.deepEqual(unusualButValid, []);
+
+  const invalid = detectAnomalies([
+    'placeholder',
+    'not-an-email',
+    '123',
+    'Mars',
+    '????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????????',
+    'many',
+    '\u0001'
+  ], options);
+  assert.ok(invalid.some((finding) => finding.type === 'invalid_email' && finding.severity === 'High'));
+  assert.ok(invalid.some((finding) => finding.type === 'invalid_phone' && finding.severity === 'High'));
+  assert.ok(invalid.some((finding) => finding.type === 'unrecognized_country'));
+  assert.ok(invalid.some((finding) => finding.type === 'unexpected_characters' && finding.severity === 'Critical'));
+  assert.ok(invalid.some((finding) => finding.type === 'inconsistent_data_type'));
+  assert.ok(invalid.some((finding) => finding.type === 'placeholder_value'));
+  assert.ok(invalid.some((finding) => finding.type === 'unusual_address_structure'));
+  const shortCompany = detectAnomalies(['X'], {
+    columnNames: ['Company Name'],
+    companyColumn: 0
+  });
+  assert.ok(shortCompany.some((finding) => finding.type === 'short_company_name'));
+
+  const veryLongCompany = detectAnomalies(['A'.repeat(121)], {
+    columnNames: ['Company Name'],
+    companyColumn: 0
+  });
+  assert.ok(veryLongCompany.some((finding) => finding.type === 'long_company_name' && finding.severity === 'Medium'));
+
+  const missing = detectAnomalies(['', 'N/A', 'null', '', 'valid'], {
+    columnNames: ['Company', 'Email', 'Phone', 'Country', 'Address']
+  });
+  assert.ok(missing.some((finding) => finding.type === 'unusual_missing_pattern'));
+
+  const mismatch = detectAnomalies(['+44 20 7946 0018', 'US'], {
+    columnNames: ['Phone', 'Country'],
+    phoneColumn: 0,
+    countryColumn: 1
+  });
+  assert.ok(mismatch.some((finding) => finding.type === 'country_phone_mismatch'));
+
+  const placeholders = detectAnomalies(['test', 'testing', 'known value'], { columnNames: ['A', 'B', 'C'] });
+  assert.ok(placeholders.some((finding) => finding.type === 'repeated_placeholders'));
+});
+
+test('flags extreme numeric distribution outliers conservatively', () => {
+  const stats = { count: 0, otherCount: 0, mean: 0, squaredDeviation: 0 };
+  for (let index = 0; index < 30; index += 1) observeNumericValue(stats, 10 + (index % 2));
+  observeNumericValue(stats, 1000000);
+
+  assert.equal(numericValue('1,250.5'), 1250.5);
+  assert.equal(numericValue('1,25x'), null);
+  assert.ok(getNumericDistributionOutlier('1000000', stats) >= 4);
+  assert.equal(getNumericDistributionOutlier('10', stats), null);
 });
 
 test('standardizes country aliases and proposes conservative address components', () => {

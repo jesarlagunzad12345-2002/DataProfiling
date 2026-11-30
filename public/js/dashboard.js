@@ -96,6 +96,14 @@
     },
     options: { ...chartOptions, indexAxis: 'y', scales: { x: chartOptions.scales.y, y: chartOptions.scales.x } }
   }));
+  draw('anomalies', (data) => ({
+    type: 'bar',
+    data: {
+      labels: data.labels,
+      datasets: [{ label: 'Anomaly findings', data: data.values, backgroundColor: ['#bd4148', '#ed7d70', '#f0a94d', '#7772f5', '#4b98c4'], borderRadius: 5 }]
+    },
+    options: chartOptions
+  }));
   draw('uploads', (data) => ({
     type: 'line',
     data: {

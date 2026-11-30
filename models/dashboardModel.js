@@ -107,6 +107,25 @@ async function getDashboardSummary(userId, readiness = {}) {
        FROM latest`,
       [userId]
     );
+  const [anomalyRows] = readiness.profilingReady === false
+    ? [[{ anomaly_count: 0, critical_anomaly_count: 0, high_anomaly_count: 0, medium_anomaly_count: 0, low_anomaly_count: 0, informational_anomaly_count: 0 }]]
+    : await pool.execute(
+      `SELECT COUNT(*) AS anomaly_count,
+              COALESCE(SUM(a.severity = 'Critical'), 0) AS critical_anomaly_count,
+              COALESCE(SUM(a.severity = 'High'), 0) AS high_anomaly_count,
+              COALESCE(SUM(a.severity = 'Medium'), 0) AS medium_anomaly_count,
+              COALESCE(SUM(a.severity = 'Low'), 0) AS low_anomaly_count,
+              COALESCE(SUM(a.severity = 'Informational'), 0) AS informational_anomaly_count
+       FROM profiling_anomalies a
+       JOIN profiling_runs r ON r.id = a.run_id
+       WHERE r.user_id = ? AND r.status = 'completed'
+         AND r.id = (
+           SELECT MAX(latest.id) FROM profiling_runs latest
+           WHERE latest.user_id = r.user_id AND latest.upload_id = r.upload_id
+             AND latest.worksheet_index = r.worksheet_index AND latest.status = 'completed'
+         )`,
+      [userId]
+    );
   const [approvedRows] = readiness.reviewReady === false
     ? [[{ approved_changes: 0 }]]
     : await pool.execute(
@@ -126,6 +145,7 @@ async function getDashboardSummary(userId, readiness = {}) {
   return {
     upload_count: Number(uploadRows[0].upload_count),
     ...profileRows[0],
+    ...Object.fromEntries(Object.entries(anomalyRows[0]).map(([key, value]) => [key, Number(value || 0)])),
     approved_changes: Number(approvedRows[0].approved_changes),
     manipulation_operations: Number(operationRows[0].manipulation_operations)
   };

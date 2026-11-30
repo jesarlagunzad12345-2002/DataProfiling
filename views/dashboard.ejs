@@ -9,6 +9,7 @@
   <article class="stat-card"><div class="stat-icon stat-teal"><i data-lucide="check-check"></i></div><p>Overall completeness</p><strong><%= summary.overall_completeness === null ? '—' : `${Number(summary.overall_completeness).toFixed(1)}%` %></strong><span><%= profilingReady ? 'Weighted across profiled cells' : 'Profiling data unavailable' %></span></article>
   <article class="stat-card"><div class="stat-icon stat-amber"><i data-lucide="circle-alert"></i></div><p>Total missing values</p><strong><%= Number(summary.missing_values).toLocaleString() %></strong><span>Across latest completed profiles</span></article>
   <article class="stat-card"><div class="stat-icon stat-violet"><i data-lucide="copy-check"></i></div><p>Total duplicate records</p><strong><%= Number(summary.duplicate_record_count).toLocaleString() %></strong><span>Records matching duplicate rules</span></article>
+  <article class="stat-card"><div class="stat-icon stat-amber"><i data-lucide="scan-eye"></i></div><p>Anomaly findings</p><strong><%= Number(summary.anomaly_count || 0).toLocaleString() %></strong><span><%= Number(summary.critical_anomaly_count || 0).toLocaleString() %> critical · <%= Number(summary.high_anomaly_count || 0).toLocaleString() %> high</span></article>
   <article class="stat-card"><div class="stat-icon stat-amber"><i data-lucide="phone-off"></i></div><p>Invalid phone numbers</p><strong><%= Number(summary.invalid_phone_count).toLocaleString() %></strong><span>Latest completed profiles</span></article>
   <article class="stat-card"><div class="stat-icon stat-teal"><i data-lucide="circle-check"></i></div><p>Total approved changes</p><strong><%= Number(summary.approved_changes).toLocaleString() %></strong><span>Applied after manual review</span></article>
   <article class="stat-card"><div class="stat-icon stat-blue"><i data-lucide="spell-check-2"></i></div><p>Word manipulation operations</p><strong><%= Number(summary.manipulation_operations).toLocaleString() %></strong><span>Submitted operations</span></article>
@@ -30,6 +31,10 @@
   <article class="panel dashboard-chart-card">
     <div class="panel-heading"><div><h2>Data profiling results</h2><p>Quality findings across latest profiles</p></div></div>
     <div class="dashboard-chart-body"><p class="chart-loading" data-chart-loading>Loading chart…</p><canvas data-chart="profiling" aria-label="Data profiling findings by category"></canvas></div>
+  </article>
+  <article class="panel dashboard-chart-card">
+    <div class="panel-heading"><div><h2>Anomalies by severity</h2><p>Latest completed profiles for your workbooks</p></div></div>
+    <div class="dashboard-chart-body"><p class="chart-loading" data-chart-loading>Loading chart…</p><canvas data-chart="anomalies" aria-label="Anomaly findings grouped by severity"></canvas></div>
   </article>
   <article class="panel dashboard-chart-card">
     <div class="panel-heading"><div><h2>Upload activity</h2><p>Uploads in the last 14 days</p></div></div>

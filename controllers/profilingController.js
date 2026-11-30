@@ -9,7 +9,7 @@ const storagePaths = require('../config/storagePaths');
 const uploadsDirectory = storagePaths.uploads;
 const RECORD_PAGE_SIZE = 20;
 const COLUMN_PAGE_SIZE = 25;
-const issueFilters = new Set(['all', 'incomplete', 'phone', 'duplicates', 'address', 'country']);
+const issueFilters = new Set(['all', 'incomplete', 'phone', 'duplicates', 'address', 'country', 'anomalies']);
 const countryOptions = getCountryOptions();
 const countryCodes = new Set(countryOptions.map((country) => country.alpha2));
 
@@ -251,8 +251,13 @@ async function getProfileResults(req, res) {
   let actualRecordPage = recordPage;
   let actualColumnPage = columnPage;
   let duplicateDetails = {};
+  let anomalyDetails = {};
+  let anomalySummary = {
+    total: 0, critical: 0, high: 0, medium: 0, low: 0, informational: 0, pending: 0, exceptions: 0
+  };
 
   if (run.status === 'completed') {
+    anomalySummary = await profilingModel.getAnomalySummary(run.id);
     let [columnResult, recordResult] = await Promise.all([
       profilingModel.listColumnSummaries(run.id, { page: columnPage, pageSize: COLUMN_PAGE_SIZE }),
       profilingModel.listRecordsPage(run.id, { page: recordPage, pageSize: RECORD_PAGE_SIZE, issue })
@@ -278,7 +283,10 @@ async function getProfileResults(req, res) {
       record.suggestions = safeJson(record.suggestions, {});
       record.issues = safeJson(record.issues, {});
     }
-    duplicateDetails = await profilingModel.getDuplicateDetails(records.map((record) => record.id));
+    [duplicateDetails, anomalyDetails] = await Promise.all([
+      profilingModel.getDuplicateDetails(records.map((record) => record.id)),
+      profilingModel.getAnomalyDetails(run.id, records.map((record) => record.excel_row_number))
+    ]);
   }
 
   const recordPageCount = Math.max(1, Math.ceil(recordTotal / RECORD_PAGE_SIZE));
@@ -299,12 +307,41 @@ async function getProfileResults(req, res) {
     columnPageCount,
     records,
     duplicateDetails,
+    anomalyDetails,
+    anomalySummary,
     issue,
     recordPage: actualRecordPage,
     recordPageCount,
     recordTotal,
     columnTotal
   });
+}
+
+async function postAnomalyReview(req, res, next) {
+  const runId = Number(req.params.runId);
+  const anomalyId = Number(req.params.anomalyId);
+  if (!Number.isSafeInteger(runId) || runId < 1 || !Number.isSafeInteger(anomalyId) || anomalyId < 1) {
+    return res.status(404).render('error', { title: 'Anomaly not found', message: 'This anomaly is not available.', statusCode: 404 });
+  }
+  try {
+    const run = await profilingModel.getRunForUser(req.session.user.id, runId);
+    if (!run) return res.status(404).render('error', { title: 'Profiling run not found', message: 'This profiling run is not available.', statusCode: 404 });
+    const action = typeof req.body.action === 'string' ? req.body.action : '';
+    if (!new Set(['accepted', 'rejected', 'dismissed', 'exception']).has(action)) {
+      return res.status(400).render('error', {
+        title: 'Invalid anomaly review action',
+        message: 'Choose accept, reject, dismiss, or mark the finding as a legitimate exception.',
+        statusCode: 400
+      });
+    }
+    await profilingModel.reviewAnomaly({ userId: req.session.user.id, runId, anomalyId, action });
+    req.session.notice = action === 'exception'
+      ? 'Legitimate exception saved to the anomaly audit history.'
+      : 'Anomaly review saved. Source data was not changed.';
+    res.redirect(`/profiling/${runId}?issue=anomalies`);
+  } catch (error) {
+    next(error);
+  }
 }
 
 async function postDuplicateReview(req, res, next) {
@@ -336,4 +373,10 @@ async function postDuplicateReview(req, res, next) {
   }
 }
 
-module.exports = { getProfilingPage, postProfiling, getProfileResults, postDuplicateReview };
+module.exports = {
+  getProfilingPage,
+  postProfiling,
+  getProfileResults,
+  postDuplicateReview,
+  postAnomalyReview
+};

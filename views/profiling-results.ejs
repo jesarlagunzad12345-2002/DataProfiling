@@ -19,6 +19,17 @@
     <article class="stat-card"><span class="stat-icon stat-violet"><i data-lucide="map-pin"></i></span><p>Address issues</p><strong><%= Number(run.address_issue_count).toLocaleString() %></strong><span>Ambiguous or incomplete addresses</span></article>
     <article class="stat-card"><span class="stat-icon stat-blue"><i data-lucide="globe-2"></i></span><p>Country inconsistencies</p><strong><%= Number(run.country_inconsistency_count).toLocaleString() %></strong><span>Local ISO/name standardization</span></article>
     <article class="stat-card"><span class="stat-icon stat-teal"><i data-lucide="columns-3"></i></span><p>Profiled columns</p><strong><%= Number(run.column_count).toLocaleString() %></strong><span>Column-level completeness below</span></article>
+    <article class="stat-card"><span class="stat-icon stat-amber"><i data-lucide="scan-eye"></i></span><p>Anomaly findings</p><strong><%= Number(anomalySummary && anomalySummary.total || 0).toLocaleString() %></strong><span><%= Number(anomalySummary && anomalySummary.pending || 0).toLocaleString() %> pending review · <%= Number(anomalySummary && anomalySummary.exceptions || 0).toLocaleString() %> accepted exceptions</span></article>
+  </section>
+  <section class="panel anomaly-summary-panel">
+    <div class="panel-heading"><div><h2>Anomaly severity</h2><p>Unusual values are review findings, not automatic corrections.</p></div><a class="table-link" href="/profiling/<%= run.id %>?issue=anomalies">Review anomalies</a></div>
+    <div class="anomaly-severity-summary">
+      <span class="anomaly-severity severity-critical">Critical <b><%= Number(anomalySummary && anomalySummary.critical || 0).toLocaleString() %></b></span>
+      <span class="anomaly-severity severity-high">High <b><%= Number(anomalySummary && anomalySummary.high || 0).toLocaleString() %></b></span>
+      <span class="anomaly-severity severity-medium">Medium <b><%= Number(anomalySummary && anomalySummary.medium || 0).toLocaleString() %></b></span>
+      <span class="anomaly-severity severity-low">Low <b><%= Number(anomalySummary && anomalySummary.low || 0).toLocaleString() %></b></span>
+      <span class="anomaly-severity severity-informational">Informational <b><%= Number(anomalySummary && anomalySummary.informational || 0).toLocaleString() %></b></span>
+    </div>
   </section>
 
   <section class="panel profiling-columns-panel">
@@ -44,11 +55,12 @@
         <option value="duplicates" <%= issue === 'duplicates' ? 'selected' : '' %>>Duplicates</option>
         <option value="address" <%= issue === 'address' ? 'selected' : '' %>>Address issues</option>
         <option value="country" <%= issue === 'country' ? 'selected' : '' %>>Country inconsistencies</option>
+        <option value="anomalies" <%= issue === 'anomalies' ? 'selected' : '' %>>Anomalies</option>
       </select></label><button class="button button-secondary button-small" type="submit">Apply filter</button>
     </form>
     <% if (records.length) { %>
       <div class="table-wrap"><table class="profile-record-table"><thead><tr><th>Excel row</th><th>Original values</th><th>Issues</th><th>Duplicate matches</th><th>Suggested standardization</th></tr></thead><tbody>
-        <% records.forEach((record) => { const missing = new Set((record.issues.missingColumnIndexes || []).map(Number)); %>
+        <% records.forEach((record) => { const missing = new Set((record.issues.missingColumnIndexes || []).map(Number)); const recordAnomalies = anomalyDetails && anomalyDetails[record.excel_row_number] || []; %>
           <tr><td><b><%= record.excel_row_number %></b></td><td><div class="record-values">
             <% recordColumns.forEach(({ name, index }) => { const value = record.original_values[index]; %>
               <span class="record-value <%= missing.has(index) ? 'missing-cell' : '' %>"><b><%= name %></b><span><%= value === '' || value === null || value === undefined ? 'Missing' : String(value) %></span></span>
@@ -60,9 +72,30 @@
             <% if (record.suspicious_phone) { %><span class="issue-chip issue-warning">Suspicious phone</span><% } %>
             <% if (record.address_issue) { %><span class="issue-chip issue-warning">Address <%= record.issues.address ? record.issues.address.status : 'issue' %></span><% } %>
             <% if (record.country_inconsistent) { %><span class="issue-chip issue-info">Country variation</span><% } %>
-            <% if (!record.missing_count && !record.invalid_phone && !record.suspicious_phone && !record.address_issue && !record.country_inconsistent) { %><span class="muted">No flagged data-quality issue</span><% } %>
+            <% if (!record.missing_count && !record.invalid_phone && !record.suspicious_phone && !record.address_issue && !record.country_inconsistent && !recordAnomalies.length) { %><span class="muted">No flagged data-quality issue</span><% } %>
             <% if (record.issues.phone && record.issues.phone.reason) { %><small><%= record.issues.phone.reason %></small><% } %>
             <% if (record.issues.address && record.issues.address.messages) { record.issues.address.messages.forEach((message) => { %><small><%= message %></small><% }); } %>
+            <% recordAnomalies.forEach((anomaly) => { %>
+              <div class="anomaly-finding">
+                <span class="anomaly-severity severity-<%= anomaly.severity.toLowerCase() %>"><%= anomaly.severity %></span>
+                <b><%= anomaly.column_name %> · <%= anomaly.anomaly_type.replace(/_/g, ' ') %></b>
+                <small>Original: <%= typeof anomaly.originalValue === 'string' ? anomaly.originalValue : JSON.stringify(anomaly.originalValue) %></small>
+                <small><%= anomaly.reason %></small>
+                <small>Suggested correction: <%= anomaly.suggestedCorrection === null ? 'No safe automatic suggestion; use manual review.' : (typeof anomaly.suggestedCorrection === 'string' ? anomaly.suggestedCorrection : JSON.stringify(anomaly.suggestedCorrection)) %></small>
+                <% if (anomaly.status === 'pending') { %>
+                  <form action="/profiling/<%= run.id %>/anomalies/<%= anomaly.id %>/review" method="post" class="anomaly-review-form">
+                    <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+                    <select name="action" aria-label="Anomaly review action">
+                      <option value="accepted">Accept suggestion</option>
+                      <option value="rejected">Reject suggestion</option>
+                      <option value="dismissed">Dismiss finding</option>
+                      <option value="exception">Mark as legitimate exception</option>
+                    </select>
+                    <button class="button button-secondary button-small" type="submit">Save review</button>
+                  </form>
+                <% } else { %><small>Review decision: <%= anomaly.status.replace('_', ' ') %></small><% } %>
+              </div>
+            <% }) %>
           </div></td>
           <td><div class="issue-list">
             <% (duplicateDetails[record.id] || []).forEach((group) => { %>

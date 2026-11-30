@@ -23,6 +23,13 @@ test('dashboard chart payload uses profile results and daily activity returned b
         country_inconsistency_count: 0
       }
     },
+    anomalyStats: {
+      critical_anomaly_count: 1,
+      high_anomaly_count: 2,
+      medium_anomaly_count: 3,
+      low_anomaly_count: 4,
+      informational_anomaly_count: 5
+    },
     activityDates: ['2026-03-01', '2026-03-02'],
     uploadActivity: new Map([['2026-03-02', 2]]),
     wordActivity: new Map([['2026-03-01', 1]])
@@ -32,6 +39,10 @@ test('dashboard chart payload uses profile results and daily activity returned b
   assert.deepEqual(charts.records, { labels: ['Complete', 'Incomplete'], values: [8, 2] });
   assert.deepEqual(charts.duplicates.values, [2]);
   assert.deepEqual(charts.profiling.values, [4, 1, 3, 0]);
+  assert.deepEqual(charts.anomalies, {
+    labels: ['Critical', 'High', 'Medium', 'Low', 'Informational'],
+    values: [1, 2, 3, 4, 5]
+  });
   assert.deepEqual(charts.uploads.values, [0, 2]);
   assert.deepEqual(charts.manipulation.values, [1, 0]);
 });

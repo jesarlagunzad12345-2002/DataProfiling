@@ -11,8 +11,36 @@ const PROFILING_TABLES = [
   'profiling_records',
   'profiling_duplicate_groups',
   'profiling_duplicate_members',
-  'profiling_duplicate_audit'
+  'profiling_duplicate_audit',
+  'profiling_anomalies',
+  'profiling_anomaly_audit'
 ];
+
+async function insertAnomalyFindings(connection, runId, findings) {
+  for (let offset = 0; offset < findings.length; offset += 100) {
+    const batch = findings.slice(offset, offset + 100);
+    if (!batch.length) continue;
+    await connection.execute(
+      `INSERT INTO profiling_anomalies
+         (run_id, excel_row_number, column_index, column_name, anomaly_type, severity,
+          original_value, reason, suggested_correction)
+       VALUES ${batch.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?)').join(',')}`,
+      batch.flatMap((finding) => [
+        runId,
+        finding.excelRowNumber,
+        finding.columnIndex,
+        finding.columnName,
+        finding.type,
+        finding.severity,
+        JSON.stringify(finding.originalValue),
+        finding.reason,
+        finding.suggestedCorrection === null || finding.suggestedCorrection === undefined
+          ? null
+          : JSON.stringify(finding.suggestedCorrection)
+      ])
+    );
+  }
+}
 
 async function getMissingProfilingTables() {
   const placeholders = PROFILING_TABLES.map(() => '?').join(',');
@@ -116,6 +144,27 @@ async function insertRecords(connection, runId, records) {
      VALUES ${placeholders}`,
     values
   );
+  const anomalies = records.flatMap((record) => (record.anomalies || []).map((finding) => ({
+    runId,
+    excelRowNumber: record.excelRowNumber,
+    ...finding
+  })));
+  await insertAnomalyFindings(connection, runId, anomalies);
+}
+
+async function insertAdditionalAnomalies(runId, findings) {
+  if (!findings.length) return;
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    await insertAnomalyFindings(connection, runId, findings);
+    await connection.commit();
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
 }
 
 async function updateProcessedCount(connection, runId, processedRecords) {
@@ -350,6 +399,7 @@ async function failRun(runId, message) {
   const connection = await pool.getConnection();
   try {
     await connection.beginTransaction();
+    await connection.execute('DELETE FROM profiling_anomalies WHERE run_id = ?', [runId]);
     await connection.execute('DELETE FROM profiling_duplicate_groups WHERE run_id = ?', [runId]);
     await connection.execute('DELETE FROM profiling_columns WHERE run_id = ?', [runId]);
     await connection.execute('DELETE FROM profiling_records WHERE run_id = ?', [runId]);
@@ -400,7 +450,12 @@ const issueConditions = {
       WHERE dm.record_id = profiling_records.id AND dg.run_id = profiling_records.run_id
     ))`,
   address: 'address_issue = TRUE',
-  country: 'country_inconsistent = TRUE'
+  country: 'country_inconsistent = TRUE',
+  anomalies: `EXISTS (
+    SELECT 1 FROM profiling_anomalies pa
+    WHERE pa.run_id = profiling_records.run_id
+      AND pa.excel_row_number = profiling_records.excel_row_number
+  )`
 };
 
 function safeJsonValue(value, fallback) {
@@ -464,6 +519,7 @@ async function getDuplicateDetails(recordIds) {
     });
     rowsByGroup.set(row.group_id, groupRows);
   }
+
   const details = {};
   for (const membership of memberships) {
     const groups = details[membership.record_id] || [];
@@ -483,6 +539,80 @@ async function getDuplicateDetails(recordIds) {
     details[membership.record_id] = groups;
   }
   return details;
+}
+
+async function getAnomalyDetails(runId, rowNumbers) {
+  if (!rowNumbers.length) return {};
+  const placeholders = rowNumbers.map(() => '?').join(',');
+  const [rows] = await pool.execute(
+    `SELECT id, excel_row_number, column_index, column_name, anomaly_type, severity,
+            original_value, reason, suggested_correction, status
+     FROM profiling_anomalies
+     WHERE run_id = ? AND excel_row_number IN (${placeholders})
+     ORDER BY excel_row_number, FIELD(severity, 'Critical', 'High', 'Medium', 'Low', 'Informational'), id`,
+    [runId, ...rowNumbers]
+  );
+  const details = {};
+  for (const row of rows) {
+    const findings = details[row.excel_row_number] || [];
+    findings.push({
+      ...row,
+      originalValue: safeJsonValue(row.original_value, null),
+      suggestedCorrection: safeJsonValue(row.suggested_correction, null)
+    });
+    details[row.excel_row_number] = findings;
+  }
+  return details;
+}
+
+async function getAnomalySummary(runId) {
+  const [rows] = await pool.execute(
+    `SELECT COUNT(*) AS total,
+            COALESCE(SUM(severity = 'Critical'), 0) AS critical,
+            COALESCE(SUM(severity = 'High'), 0) AS high,
+            COALESCE(SUM(severity = 'Medium'), 0) AS medium,
+            COALESCE(SUM(severity = 'Low'), 0) AS low,
+            COALESCE(SUM(severity = 'Informational'), 0) AS informational,
+            COALESCE(SUM(status = 'pending'), 0) AS pending,
+            COALESCE(SUM(status = 'exception'), 0) AS exceptions
+     FROM profiling_anomalies WHERE run_id = ?`,
+    [runId]
+  );
+  return Object.fromEntries(Object.entries(rows[0]).map(([key, value]) => [key, Number(value || 0)]));
+}
+
+async function reviewAnomaly({ userId, runId, anomalyId, action }) {
+  const allowed = new Set(['accepted', 'rejected', 'dismissed', 'exception']);
+  if (!allowed.has(action)) throw new Error('Choose a valid anomaly review action.');
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    const [rows] = await connection.execute(
+      `SELECT a.id FROM profiling_anomalies a
+       JOIN profiling_runs r ON r.id = a.run_id
+       WHERE a.id = ? AND a.run_id = ? AND r.user_id = ?
+       LIMIT 1 FOR UPDATE`,
+      [anomalyId, runId, userId]
+    );
+    if (!rows.length) throw Object.assign(new Error('The anomaly is not available in your account.'), { status: 404 });
+    await connection.execute(
+      `UPDATE profiling_anomalies
+       SET status = ?, reviewed_by = ?, reviewed_at = CURRENT_TIMESTAMP
+       WHERE id = ? AND run_id = ?`,
+      [action, userId, anomalyId, runId]
+    );
+    await connection.execute(
+      `INSERT INTO profiling_anomaly_audit (anomaly_id, user_id, action, details_json)
+       VALUES (?, ?, ?, ?)`,
+      [anomalyId, userId, action, JSON.stringify({ runId })]
+    );
+    await connection.commit();
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
 }
 
 async function markInterruptedRuns() {
@@ -544,6 +674,7 @@ module.exports = {
   getRunForUser,
   markRunProcessing,
   insertRecords,
+  insertAdditionalAnomalies,
   updateProcessedCount,
   updateRunProgress,
   completeRun,
@@ -551,6 +682,9 @@ module.exports = {
   listColumnSummaries,
   listRecordsPage,
   getDuplicateDetails,
+  getAnomalyDetails,
+  getAnomalySummary,
+  reviewAnomaly,
   reviewDuplicateGroup,
   markInterruptedRuns
 };
