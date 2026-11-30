@@ -6,7 +6,14 @@ const legacyXlsx = require('@e965/xlsx');
 const uploadModel = require('../models/uploadModel');
 const exportModel = require('../models/exportModel');
 const manipulationModel = require('../models/manipulationModel');
-const { getWorksheetHeaders } = require('./excelStreamService');
+const columnMappingModel = require('../models/columnMappingModel');
+const { getWorksheetHeaders, getWorksheetMappingData, iterateWorksheetRows } = require('./excelStreamService');
+const { normalizeCellValue } = require('./excelService');
+const {
+  STANDARD_FIELDS,
+  getHeaderSignature,
+  parseSubmittedMapping
+} = require('./columnMappingService');
 const {
   validateXlsxArchive,
   validateLegacyWorkbookSize
@@ -19,7 +26,7 @@ const exportsDirectory = storagePaths.exports;
 const EXPORT_RETENTION_HOURS = 24;
 const PROFILE_PAGE_SIZE = 500;
 const MAX_SELECTED_COLUMNS = 50000;
-const EXPORT_TYPES = new Set(['complete', 'incomplete', 'cleaned', 'original']);
+const EXPORT_TYPES = new Set(['complete', 'incomplete', 'cleaned', 'original', 'standard']);
 
 class ExportValidationError extends Error {
   constructor(message, status = 400) {
@@ -99,6 +106,16 @@ function normalizeExportOptions(body, upload) {
   if (!sheetIndexes.length) {
     throw new ExportValidationError('Select at least one worksheet to export.');
   }
+  if (exportType === 'standard') {
+    return {
+      exportType,
+      recordFilter: 'all',
+      selectedSheets: sheetIndexes.map((worksheetIndex) => {
+        const worksheet = worksheets.find((item) => item.worksheetIndex === worksheetIndex);
+        return { ...worksheet, columns: [], allColumns: true };
+      })
+    };
+  }
 
   const columnsBySheet = new Map(sheetIndexes.map((index) => [index, []]));
   for (const value of submittedColumns) {
@@ -174,7 +191,8 @@ function createFilename(originalName, exportType, extension, timestamp = new Dat
     complete: 'complete-records',
     incomplete: 'incomplete-records',
     cleaned: 'cleaned',
-    original: 'original'
+    original: 'original',
+    standard: 'standard-data-format'
   }[exportType];
   return `${sanitizeBaseName(originalName)}-${typeLabel}-${compactTimestamp}${extension}`;
 }
@@ -428,10 +446,50 @@ async function writeLegacyExport(sourcePath, temporaryPath, config, profiles) {
   legacyXlsx.writeFile(workbook, temporaryPath, { bookType: 'xlsx' });
 }
 
+function getMappedValue(value) {
+  if (value === null || value === undefined) return '';
+  if (value instanceof Date) return value.toISOString();
+  if (value && typeof value === 'object' && value.result !== undefined) {
+    return getMappedValue(value.result);
+  }
+  return typeof value === 'object' ? normalizeCellValue(value) : value;
+}
+
+async function writeStandardDataFormatExport(sourcePath, temporaryPath, selectedSheets) {
+  const workbook = new ExcelJS.stream.xlsx.WorkbookWriter({
+    filename: temporaryPath,
+    useStyles: false,
+    useSharedStrings: false
+  });
+  let recordCount = 0;
+  for (const sheet of selectedSheets) {
+    const output = workbook.addWorksheet(sheet.name);
+    output.addRow(STANDARD_FIELDS).commit();
+    const sourceIndexes = new Map();
+    sheet.mappings.forEach((field, index) => {
+      if (field) sourceIndexes.set(field, index);
+    });
+
+    for await (const row of iterateWorksheetRows(sourcePath, sheet.worksheetIndex)) {
+      if (row.rowNumber <= sheet.headerRowNumber) continue;
+      const values = STANDARD_FIELDS.map((field) => {
+        if (!sourceIndexes.has(field)) return '';
+        return getMappedValue(row.values[sourceIndexes.get(field) + 1]);
+      });
+      output.addRow(values).commit();
+      recordCount += 1;
+    }
+    output.commit();
+  }
+  await workbook.commit();
+  return recordCount;
+}
+
 async function createExportForUser(userId, body, {
   profilingReady = true,
   reviewReady = true,
   manipulationReady = true,
+  standardExportReady = true,
   now = new Date(),
   repositories = {},
   directories = {}
@@ -442,6 +500,7 @@ async function createExportForUser(userId, body, {
   const uploadRepository = repositories.upload || uploadModel;
   const exportRepository = repositories.export || exportModel;
   const manipulationRepository = repositories.manipulation || manipulationModel;
+  const mappingRepository = repositories.mapping || columnMappingModel;
   const uploadId = parseIndex(String(body.uploadId));
   if (!uploadId || uploadId < 1) {
     throw new ExportValidationError('Choose a valid uploaded workbook.');
@@ -451,22 +510,25 @@ async function createExportForUser(userId, body, {
     throw new ExportValidationError('This workbook is not available in your account.', 404);
   }
   const config = normalizeExportOptions(body, upload);
-  if (!reviewReady) {
+  if (config.exportType === 'standard' && !standardExportReady) {
+    throw new ExportValidationError('Apply database/phase10-smart-column-mapping.sql and restart the app before using Standard Data Format exports.', 503);
+  }
+  if (!reviewReady && config.exportType !== 'standard') {
     throw new ExportValidationError('Apply the Phase 4 review schema before exporting review summaries or cleaned workbooks.', 503);
   }
   if (config.exportType === 'cleaned' && !manipulationReady) {
     throw new ExportValidationError('Apply the Phase 3 Word Manipulation schema before exporting a cleaned workbook.', 503);
   }
-  const { profiles, runs } = await getProfiles(userId, upload, config, profilingReady, exportRepository);
+  const { profiles, runs } = config.exportType === 'standard'
+    ? { profiles: new Map(), runs: [] }
+    : await getProfiles(userId, upload, config, profilingReady, exportRepository);
   const profileSummary = getSummaryCounts(runs);
-  const decisionCounts = await exportRepository.getDecisionCounts(
-    userId,
-    uploadId,
-    config.selectedSheets
-  );
+  const decisionCounts = config.exportType === 'standard'
+    ? { approved: 0, rejected: 0 }
+    : await exportRepository.getDecisionCounts(userId, uploadId, config.selectedSheets);
   const filteredRecordCount = countFilteredRecords(config, profiles);
   const hasCompleteProfile = runs.length === config.selectedSheets.length;
-  const recordCount = filteredRecordCount === null
+  let recordCount = filteredRecordCount === null
     ? hasCompleteProfile
       ? profileSummary.totalRecords
       : estimateRecordsFromMetadata(config, upload)
@@ -499,13 +561,59 @@ async function createExportForUser(userId, body, {
       }
       throw error;
     }
+    if (config.exportType === 'standard') {
+      for (const sheet of config.selectedSheets) {
+        const worksheet = upload.worksheets.find((item) =>
+          Number(item.worksheet_index) === sheet.worksheetIndex
+        );
+        const mappingData = await getWorksheetMappingData(
+          sourcePath,
+          sheet.worksheetIndex,
+          Number(worksheet.columnCount),
+          0
+        );
+        const savedMapping = await mappingRepository.getApprovedMappingForUser(
+          userId,
+          getHeaderSignature(mappingData.headers)
+        );
+        if (!savedMapping) {
+          throw new ExportValidationError(
+            `Review and save a column mapping for worksheet "${worksheet.name}" before exporting it in the Standard Data Format.`,
+            409
+          );
+        }
+        let savedFields;
+        try {
+          const parsed = typeof savedMapping.mappings_json === 'string'
+            ? JSON.parse(savedMapping.mappings_json)
+            : savedMapping.mappings_json;
+          savedFields = parseSubmittedMapping(JSON.stringify(parsed), mappingData.headers.length);
+        } catch {
+          throw new ExportValidationError(
+            `The saved column mapping for worksheet "${worksheet.name}" is invalid. Review and save the mapping again.`,
+            409
+          );
+        }
+        sheet.name = worksheet.name;
+        sheet.headerRowNumber = mappingData.headerRowNumber;
+        sheet.mappings = savedFields;
+      }
+    }
+    let standardRecordCount = null;
     if (config.exportType === 'original') {
       await fs.copyFile(sourcePath, temporaryPath);
+    } else if (config.exportType === 'standard') {
+      standardRecordCount = await writeStandardDataFormatExport(
+        sourcePath,
+        temporaryPath,
+        config.selectedSheets
+      );
     } else if (path.extname(sourcePath).toLowerCase() === '.xls') {
       await writeLegacyExport(sourcePath, temporaryPath, config, profiles);
     } else {
       await writeXlsxExport(sourcePath, temporaryPath, config, profiles);
     }
+    if (standardRecordCount !== null) recordCount = standardRecordCount;
     await fs.rename(temporaryPath, finalPath);
     installed = true;
     const exportId = await exportRepository.createExport({
@@ -521,7 +629,9 @@ async function createExportForUser(userId, body, {
       approvedChangeCount: decisionCounts.approved,
       rejectedChangeCount: decisionCounts.rejected,
       worksheetCount: config.selectedSheets.length,
-      columnCount: config.selectedSheets.reduce((total, sheet) => total + sheet.columns.length, 0),
+      columnCount: config.exportType === 'standard'
+        ? config.selectedSheets.length * STANDARD_FIELDS.length
+        : config.selectedSheets.reduce((total, sheet) => total + sheet.columns.length, 0),
       expiresAt: new Date(now.getTime() + EXPORT_RETENTION_HOURS * 60 * 60 * 1000)
     });
     registered = true;
@@ -612,6 +722,7 @@ module.exports = {
   createFilename,
   applyXlsxExportOptions,
   applyLegacyExportOptions,
+  writeStandardDataFormatExport,
   createExportForUser,
   buildWorksheetOptions,
   getExportFilePath,

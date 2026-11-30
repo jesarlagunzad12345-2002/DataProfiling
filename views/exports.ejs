@@ -32,6 +32,7 @@
           <option value="cleaned">Cleaned workbook (approved changes only)</option>
           <option value="complete">Complete records</option>
           <option value="incomplete">Incomplete records</option>
+          <% if (standardExportReady) { %><option value="standard">Standard Data Format (mapped fields)</option><% } %>
           <option value="original">Original workbook (untouched exact copy)</option>
         </select></label>
         <label class="form-field" data-cleaned-filter><span>Cleaned workbook records</span><select name="recordFilter">
@@ -41,6 +42,8 @@
         </select></label>
       </div>
       <p class="export-original-note" data-original-note hidden><i data-lucide="shield-check"></i> Original export copies the uploaded file byte-for-byte; worksheet and column selections do not alter it.</p>
+      <p class="export-original-note" data-standard-note hidden><i data-lucide="list-checks"></i> Standard exports use the approved worksheet mappings, retain original cell values, and write all <%= standardFieldCount %> required fields in the supplied order. Unmapped required fields are left blank.</p>
+      <% if (!standardExportReady) { %><p class="small-note">Standard Data Format export is unavailable until <code>database/phase10-smart-column-mapping.sql</code> is applied and the app is restarted.</p><% } %>
       <% if (selectedUpload.file_extension === 'xls') { %><p class="export-original-note"><i data-lucide="file-spreadsheet"></i> Filtered and cleaned exports are converted to .xlsx. Original exports remain in the uploaded .xls format.</p><% } %>
       <div class="export-selection" data-export-selection>
         <div class="export-selection-heading"><div><h3>Worksheets and columns</h3><p>Select at least one worksheet and one column per selected worksheet.</p></div><button class="button button-secondary button-small" type="button" data-export-toggle-all>Select all</button></div>

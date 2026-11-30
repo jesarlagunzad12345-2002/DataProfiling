@@ -2,6 +2,7 @@ const fs = require('node:fs/promises');
 const exportModel = require('../models/exportModel');
 const uploadModel = require('../models/uploadModel');
 const exportService = require('../services/exportService');
+const { STANDARD_FIELDS } = require('../services/columnMappingService');
 
 function parseId(value) {
   if (typeof value !== 'string' || !/^\d+$/.test(value)) return null;
@@ -41,6 +42,8 @@ async function getExports(req, res, next) {
       selectedUploadId: requestedUploadId,
       worksheetOptions,
       recentExports,
+      standardExportReady: req.app.locals.standardExportReady !== false,
+      standardFieldCount: STANDARD_FIELDS.length,
       errorMessage: null
     });
   } catch (error) {
@@ -56,7 +59,8 @@ async function postExport(req, res, next) {
       {
         profilingReady: req.app.locals.profilingSchemaReady !== false,
         reviewReady: req.app.locals.reviewSchemaReady !== false,
-        manipulationReady: req.app.locals.manipulationSchemaReady !== false
+        manipulationReady: req.app.locals.manipulationSchemaReady !== false,
+        standardExportReady: req.app.locals.standardExportReady !== false
       }
     );
     req.session.notice = 'Your export is ready. Review the summary before downloading it.';

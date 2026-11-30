@@ -44,6 +44,20 @@ async function getExportSchemaIssues() {
   return required.filter((column) => !existing.has(column)).map((column) => `excel_exports.${column}`);
 }
 
+async function getStandardExportSchemaIssues() {
+  const [rows] = await pool.execute(
+    `SELECT COLUMN_TYPE AS column_type
+     FROM information_schema.columns
+     WHERE table_schema = DATABASE()
+       AND table_name = 'excel_exports'
+       AND column_name = 'export_type'`
+  );
+  if (!rows.length || !String(rows[0].column_type).includes("'standard'")) {
+    return ['excel_exports.export_type.standard'];
+  }
+  return [];
+}
+
 async function listUploadsForUser(userId) {
   const [rows] = await pool.execute(
     `SELECT id, original_name, file_extension, file_size, uploaded_at
@@ -219,6 +233,7 @@ async function markExportFileDeleted(exportId) {
 module.exports = {
   getMissingExportTables,
   getExportSchemaIssues,
+  getStandardExportSchemaIssues,
   listUploadsForUser,
   getLatestCompletedRuns,
   listProfileRowsAfter,

@@ -4,6 +4,16 @@ const { pool } = require('../config/database');
 const uploadModel = require('../models/uploadModel');
 const { getWorkbookSummary, getWorksheetPreview, WorkbookValidationError } = require('../services/excelService');
 const storagePaths = require('../config/storagePaths');
+const columnMappingModel = require('../models/columnMappingModel');
+const {
+  getHeaderSignature,
+  getSavedMapping,
+  buildMappingReview,
+  parseSubmittedMapping,
+  getMissingRequiredFields,
+  STANDARD_FIELDS
+} = require('../services/columnMappingService');
+const { getWorksheetMappingData } = require('../services/excelStreamService');
 
 const uploadsDirectory = storagePaths.uploads;
 const PAGE_SIZE = 10;
@@ -79,7 +89,7 @@ async function postUpload(req, res, next) {
   }
 }
 
-async function getUploadPreview(req, res, next) {
+async function getUploadPreview(req, res, next, options = {}) {
   const uploadId = Number(req.params.uploadId);
   const worksheetIndex = Number(req.params.worksheetIndex);
   if (!Number.isSafeInteger(uploadId) || uploadId < 1 || !Number.isInteger(worksheetIndex) || worksheetIndex < 0) {
@@ -113,16 +123,115 @@ async function getUploadPreview(req, res, next) {
       throw new Error('Stored upload path is invalid.');
     }
     const preview = await getWorksheetPreview(filePath, worksheetIndex);
+    const mappingData = await getWorksheetMappingData(
+      filePath,
+      worksheetIndex,
+      Number(worksheet.columnCount)
+    );
+    const mappingSchemaReady = req.app.locals.mappingSchemaReady !== false;
+    const savedConfigs = mappingSchemaReady
+      ? await columnMappingModel.listRecentMappingsForUser(req.session.user.id)
+      : [];
+    const savedMapping = options.mappingOverride
+      ? options.mappingOverride
+      : getSavedMapping(mappingData.headers, savedConfigs);
+    const mappingReview = buildMappingReview(
+      mappingData.headers,
+      mappingData.samplesByColumn,
+      savedMapping,
+      !options.mappingOverride && Boolean(savedMapping)
+    );
     res.render('upload-preview', {
       title: upload.original_name,
       activePage: 'uploads',
       upload,
       worksheet,
-      preview
+      preview,
+      mappingReview,
+      mappingSchemaReady,
+      standardFields: STANDARD_FIELDS,
+      mappingErrorMessage: options.errorMessage || null
     });
   } catch (error) {
     next(error);
   }
 }
 
-module.exports = { getUploads, postUpload, getUploadPreview };
+async function postSaveColumnMapping(req, res, next) {
+  const uploadId = Number(req.params.uploadId);
+  const worksheetIndex = Number(req.params.worksheetIndex);
+  if (!Number.isSafeInteger(uploadId) || uploadId < 1
+    || !Number.isInteger(worksheetIndex) || worksheetIndex < 0) {
+    return res.status(404).render('error', {
+      title: 'Workbook not found',
+      message: 'This workbook or worksheet is not available in your account.',
+      statusCode: 404
+    });
+  }
+  if (req.app.locals.mappingSchemaReady === false) {
+    return getUploadPreview(req, res, next, {
+      errorMessage: 'Apply database/phase10-smart-column-mapping.sql and restart the app before saving mappings.'
+    });
+  }
+
+  try {
+    const upload = await uploadModel.getUploadForUser(req.session.user.id, uploadId);
+    const worksheet = upload && upload.worksheets.find((item) => item.worksheet_index === worksheetIndex);
+    if (!upload || !worksheet) {
+      return res.status(404).render('error', {
+        title: 'Workbook not found',
+        message: 'This workbook or worksheet is not available in your account.',
+        statusCode: 404
+      });
+    }
+
+    const filePath = path.resolve(uploadsDirectory, upload.stored_name);
+    if (!filePath.startsWith(`${uploadsDirectory}${path.sep}`)) {
+      throw new Error('Stored upload path is invalid.');
+    }
+    const mappingData = await getWorksheetMappingData(filePath, worksheetIndex, Number(worksheet.columnCount));
+    let mappings;
+    try {
+      mappings = parseSubmittedMapping(req.body.mappingJson, mappingData.headers.length);
+    } catch (error) {
+      return getUploadPreview(req, res, next, {
+        errorMessage: error.message,
+        mappingOverride: Array.isArray(req.body.mappingJson) ? [] : parseMappingForPreview(req.body.mappingJson, mappingData.headers.length)
+      });
+    }
+
+    const missingRequiredFields = getMissingRequiredFields(mappings);
+    if (missingRequiredFields.length && req.body.confirmPartialMapping !== 'on') {
+      return getUploadPreview(req, res, next, {
+        errorMessage: 'Confirm that you reviewed the missing required fields before saving this partial mapping.',
+        mappingOverride: mappings
+      });
+    }
+
+    await columnMappingModel.saveApprovedMapping({
+      userId: req.session.user.id,
+      headerSignature: getHeaderSignature(mappingData.headers),
+      sourceHeaders: mappingData.headers,
+      mappings
+    });
+    req.session.notice = missingRequiredFields.length
+      ? `Mapping saved. ${missingRequiredFields.length} required Standard Data Format fields remain unmapped; their export columns will be blank.`
+      : 'Column mapping saved and approved for reuse.';
+    return res.redirect(`/uploads/${uploadId}/worksheets/${worksheetIndex}`);
+  } catch (error) {
+    return next(error);
+  }
+}
+
+function parseMappingForPreview(value, columnCount) {
+  if (typeof value !== 'string' || value.length > 500000) return null;
+  try {
+    const parsed = JSON.parse(value);
+    if (!Array.isArray(parsed) || parsed.length !== columnCount) return null;
+    return parsed.map((field) => STANDARD_FIELDS.includes(field) ? field : '');
+  } catch {
+    return null;
+  }
+}
+
+module.exports = { getUploads, postUpload, getUploadPreview, postSaveColumnMapping };

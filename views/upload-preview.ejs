@@ -19,4 +19,56 @@
     <% if (worksheet.rowCount > 10 || worksheet.columnCount > 20) { %><p class="preview-limit-note"><i data-lucide="info"></i> This preview is limited to 10 rows and 20 columns. The workbook is not changed.</p><% } %>
   <% } else { %><div class="empty-state"><div class="empty-icon"><i data-lucide="table-2"></i></div><h3>This worksheet is empty</h3><p>No cell values were found in this worksheet.</p></div><% } %>
 </section>
+<section class="panel mapping-review-panel">
+  <div class="panel-heading">
+    <div><h2>Smart column mapping</h2><p>Review suggested Standard Data Format fields. Original headers and workbook values are preserved.</p></div>
+    <span class="profile-status status-<%= mappingReview.detectedFormat === 'Standard Data Format' ? 'completed' : 'queued' %>"><%= mappingReview.detectedFormat %></span>
+  </div>
+  <% if (mappingErrorMessage) { %><div class="alert alert-error" role="alert"><i data-lucide="circle-alert"></i><%= mappingErrorMessage %></div><% } %>
+  <% if (!mappingSchemaReady) { %>
+    <div class="alert alert-error" role="alert"><i data-lucide="database"></i> Apply <code>database/phase10-smart-column-mapping.sql</code> and restart the app to save and reuse approved mappings.</div>
+  <% } %>
+  <% if (mappingReview.reusedSavedMapping) { %><p class="mapping-memory-note"><i data-lucide="sparkles"></i> An approved mapping for these or similar headers was loaded. Review it before saving.</p><% } %>
+  <% if (mappingReview.missingRequiredFields.length) { %>
+    <details class="mapping-missing-fields">
+      <summary><b><%= mappingReview.missingRequiredFields.length %></b> required standard fields are currently unmapped</summary>
+      <div class="mapping-field-tags"><% mappingReview.missingRequiredFields.forEach((field) => { %><span class="mapping-field-tag"><%= field %> · Missing Required Field</span><% }) %></div>
+    </details>
+  <% } else { %><p class="mapping-memory-note"><i data-lucide="circle-check"></i> All required Standard Data Format fields are mapped.</p><% } %>
+  <% if (mappingReview.duplicateHeaders.length) { %>
+    <div class="alert alert-error" role="alert"><i data-lucide="copy"></i> Duplicate uploaded headers need manual review: <%= [...new Set(mappingReview.duplicateHeaders)].join(', ') %></div>
+  <% } %>
+  <% if (mappingSchemaReady) { %>
+    <form action="/uploads/<%= upload.id %>/worksheets/<%= worksheet.worksheet_index %>/mapping" method="post" class="mapping-review-form" data-column-mapping-form>
+      <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+      <input type="hidden" name="mappingJson" value="">
+      <div class="table-wrap">
+        <table class="mapping-review-table">
+          <thead><tr><th>Uploaded column</th><th>Suggested standard field</th><th>Confidence</th><th>Mapping status</th><th>Sample data</th><th>Your selection</th></tr></thead>
+          <tbody><% mappingReview.columns.forEach((column) => { %>
+            <tr>
+              <td><b><%= column.sourceHeader %></b><% if (column.duplicateHeader) { %><small class="mapping-warning">Duplicate source header</small><% } %></td>
+              <td><%= column.suggestedField || '—' %></td>
+              <td><%= column.confidence %>%</td>
+              <td><span class="mapping-status mapping-status-<%= column.status.toLowerCase().replace(/[^a-z]+/g, '-') %>"><%= column.status %></span></td>
+              <td><%= column.sampleValues.filter(Boolean).join(' · ') || '—' %></td>
+              <td><select aria-label="Map <%= column.sourceHeader %> to a standard field" data-mapping-column="<%= column.sourceColumnIndex %>">
+                <option value="">Leave unmapped</option>
+                <% standardFields.forEach((field) => { %><option value="<%= field %>" <%= column.selectedField === field ? 'selected' : '' %>><%= field %></option><% }) %>
+              </select></td>
+            </tr>
+          <% }) %></tbody>
+        </table>
+      </div>
+      <% if (mappingReview.missingRequiredFields.length) { %>
+        <label class="check-option mapping-partial-confirmation"><input type="checkbox" name="confirmPartialMapping" required><span>I reviewed the missing required fields and want to save this partial mapping. Unmapped output fields will remain blank.</span></label>
+      <% } %>
+      <div class="upload-submit mapping-submit">
+        <span class="small-note"><i data-lucide="shield-check"></i> Saving a mapping stores header associations only; it does not change uploaded data.</span>
+        <button type="submit" class="button button-primary"><i data-lucide="list-checks"></i> Confirm and save mapping</button>
+      </div>
+    </form>
+  <% } %>
+  <div class="mapping-next-step"><a class="button button-secondary" href="/profiling?source=<%= upload.id %>:<%= worksheet.worksheet_index %>"><i data-lucide="scan-search"></i> Continue to profiling</a></div>
+</section>
 <%- include('partials/app-end') %>

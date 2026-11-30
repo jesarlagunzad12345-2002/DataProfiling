@@ -11,11 +11,13 @@ const {
   createFilename,
   applyXlsxExportOptions,
   applyLegacyExportOptions,
+  writeStandardDataFormatExport,
   createExportForUser,
   getExportFilePath,
   cleanupExpiredExports,
   EXPORT_RETENTION_HOURS
 } = require('../services/exportService');
+const { STANDARD_FIELDS, getHeaderSignature } = require('../services/columnMappingService');
 
 const sampleUpload = {
   file_extension: 'xlsx',
@@ -57,6 +59,21 @@ test('validates worksheet and column export selections', () => {
     worksheetIndexes: ['0'],
     columns: []
   }, sampleUpload), /at least one column/);
+
+  const standard = normalizeExportOptions({
+    exportType: 'standard',
+    worksheetIndexes: ['1']
+  }, sampleUpload);
+  assert.deepEqual(standard.selectedSheets, [{
+    worksheetIndex: 1,
+    columnCount: 2,
+    columns: [],
+    allColumns: true
+  }]);
+  assert.throws(() => normalizeExportOptions({
+    exportType: 'standard',
+    worksheetIndexes: []
+  }, sampleUpload), /at least one worksheet/);
 });
 
 test('original export selection always includes every worksheet and column', () => {
@@ -74,6 +91,72 @@ test('creates safe descriptive filenames with a stable timestamp', () => {
   );
   assert.equal(filename, 'Customer-Data-cleaned-20261121T110102Z.xlsx');
   assert.doesNotMatch(filename, /[\\/]/);
+  assert.match(createFilename('customers.xlsx', 'standard', '.xlsx'), /standard-data-format/);
+});
+
+test('writes standardized fields in the exact configured order without changing source values', async () => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'clearsheet-standard-export-'));
+  try {
+    const sourcePath = path.join(directory, 'source.xlsx');
+    const outputPath = path.join(directory, 'standard.xlsx');
+    const workbook = new ExcelJS.Workbook();
+    const sheet = workbook.addWorksheet('Customers');
+    sheet.addRow(['First Name', 'Email Address', 'Unmapped']);
+    sheet.addRow(['Ada', 'ada@example.com', 'source value']);
+    await workbook.xlsx.writeFile(sourcePath);
+
+    const recordCount = await writeStandardDataFormatExport(sourcePath, outputPath, [{
+      name: 'Customers',
+      worksheetIndex: 0,
+      headerRowNumber: 1,
+      mappings: ['FIRSTNAME', 'EMAIL', '']
+    }]);
+    const result = new ExcelJS.Workbook();
+    await result.xlsx.readFile(outputPath);
+    const output = result.worksheets[0];
+    assert.deepEqual(output.getRow(1).values.slice(1), STANDARD_FIELDS);
+    assert.equal(output.getCell(2, STANDARD_FIELDS.indexOf('FIRSTNAME') + 1).value, 'Ada');
+    assert.equal(output.getCell(2, STANDARD_FIELDS.indexOf('EMAIL') + 1).value, 'ada@example.com');
+    assert.equal(output.getCell(2, STANDARD_FIELDS.indexOf('PHONE') + 1).value, null);
+    assert.equal(recordCount, 1);
+
+    const source = new ExcelJS.Workbook();
+    await source.xlsx.readFile(sourcePath);
+    assert.equal(source.worksheets[0].getCell('A2').value, 'Ada');
+    assert.equal(source.worksheets[0].getCell('C2').value, 'source value');
+  } finally {
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('projects legacy .xls values into the Standard Data Format workbook', async () => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'clearsheet-standard-xls-'));
+  try {
+    const sourcePath = path.join(directory, 'source.xls');
+    const outputPath = path.join(directory, 'standard.xlsx');
+    const sourceSheet = legacyXlsx.utils.aoa_to_sheet([
+      ['Company Name', 'Postal Code'],
+      ['Example Ltd', '90210']
+    ]);
+    const sourceWorkbook = legacyXlsx.utils.book_new();
+    legacyXlsx.utils.book_append_sheet(sourceWorkbook, sourceSheet, 'Companies');
+    legacyXlsx.writeFile(sourceWorkbook, sourcePath, { bookType: 'xls' });
+
+    const recordCount = await writeStandardDataFormatExport(sourcePath, outputPath, [{
+      name: 'Companies',
+      worksheetIndex: 0,
+      headerRowNumber: 1,
+      mappings: ['COMPANY', 'ZIPCODE']
+    }]);
+    const result = new ExcelJS.Workbook();
+    await result.xlsx.readFile(outputPath);
+    const sheet = result.worksheets[0];
+    assert.equal(sheet.getCell(2, STANDARD_FIELDS.indexOf('COMPANY') + 1).value, 'Example Ltd');
+    assert.equal(sheet.getCell(2, STANDARD_FIELDS.indexOf('ZIPCODE') + 1).value, '90210');
+    assert.equal(recordCount, 1);
+  } finally {
+    await fs.rm(directory, { recursive: true, force: true });
+  }
 });
 
 test('filters xlsx rows, worksheets, and columns while preserving retained cell styles', async () => {
@@ -247,12 +330,19 @@ test('creates original, complete, incomplete, and approved-only exports with sum
           return id;
         },
         async getExportForUser(_userId, id) { return savedExports.get(id); }
+      },
+      mapping: {
+        async getApprovedMappingForUser(_userId, signature) {
+          assert.equal(signature, getHeaderSignature(['Name', 'Email']));
+          return { mappings_json: JSON.stringify(['FIRSTNAME', 'EMAIL']) };
+        }
       }
     };
     const options = {
       profilingReady: true,
       reviewReady: true,
       manipulationReady: true,
+      standardExportReady: true,
       now: new Date('2026-11-21T11:01:02.000Z'),
       repositories,
       directories: {
@@ -309,6 +399,21 @@ test('creates original, complete, incomplete, and approved-only exports with sum
     assert.equal(cleanedWorkbook.worksheets[0].getCell('B2').value, 'ada@example.com');
     assert.equal(Number(cleanedExport.approved_change_count), 1);
     assert.equal(Number(cleanedExport.rejected_change_count), 2);
+
+    const standardExport = await createExportForUser(3, {
+      uploadId: '8',
+      exportType: 'standard',
+      worksheetIndexes: ['0']
+    }, options);
+    const standardWorkbook = new ExcelJS.Workbook();
+    await standardWorkbook.xlsx.readFile(getExportFilePath(standardExport.stored_name, exportDirectory));
+    const standardSheet = standardWorkbook.worksheets[0];
+    assert.deepEqual(standardSheet.getRow(1).values.slice(1), STANDARD_FIELDS);
+    assert.equal(standardSheet.getCell(2, STANDARD_FIELDS.indexOf('FIRSTNAME') + 1).value, 'Complete');
+    assert.equal(standardSheet.getCell(2, STANDARD_FIELDS.indexOf('EMAIL') + 1).value, 'ada@example.com');
+    assert.equal(standardSheet.getCell(3, STANDARD_FIELDS.indexOf('FIRSTNAME') + 1).value, 'Incomplete');
+    assert.equal(Number(standardExport.record_count), 2);
+    assert.equal(Number(standardExport.column_count), STANDARD_FIELDS.length);
 
     const untouched = new ExcelJS.Workbook();
     await untouched.xlsx.readFile(uploadPath);

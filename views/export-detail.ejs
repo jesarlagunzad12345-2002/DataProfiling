@@ -14,7 +14,9 @@
     <article><span>Rejected modifications</span><strong><%= Number(exportItem.rejected_change_count).toLocaleString() %></strong></article>
     <article><span>Worksheets / columns</span><strong><%= Number(exportItem.worksheet_count).toLocaleString() %> / <%= Number(exportItem.column_count).toLocaleString() %></strong></article>
   </div>
-  <% if (exportItem.complete_count === null) { %><p class="export-profile-note">Completeness counts are unavailable for this selection. Run Data Profiling on every selected worksheet to include them.</p><% } %>
+  <% if (exportItem.complete_count === null && exportItem.export_type === 'standard') { %>
+    <p class="export-profile-note">This Standard Data Format projection uses the approved worksheet mappings. Unmapped required fields are blank; the uploaded source remains unchanged.</p>
+  <% } else if (exportItem.complete_count === null) { %><p class="export-profile-note">Completeness counts are unavailable for this selection. Run Data Profiling on every selected worksheet to include them.</p><% } %>
   <div class="export-summary-footer">
     <p class="small-note">Created <%= new Date(exportItem.created_at).toLocaleString() %> · Available until <%= new Date(exportItem.expires_at).toLocaleString() %></p>
     <% if (isExpired) { %>

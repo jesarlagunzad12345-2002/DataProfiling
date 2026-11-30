@@ -10,6 +10,7 @@ const {
   getWorksheetPreview,
   validateArchiveEntries
 } = require('../services/excelService');
+const { getWorksheetMappingData } = require('../services/excelStreamService');
 
 let tempDirectory;
 
@@ -84,6 +85,28 @@ test('limits worksheet previews to ten rows and twenty columns', async () => {
   assert.equal(preview.rows.length, 10);
   assert.equal(preview.headers.length, 20);
   assert.ok(preview.rows.every((row) => row.length === 20));
+});
+
+test('reads actual worksheet headers and a bounded sample for mapping review', async () => {
+  const filePath = path.join(tempDirectory, 'mapping-samples.xlsx');
+  const workbook = new ExcelJS.Workbook();
+  const worksheet = workbook.addWorksheet('Mappings');
+  worksheet.addRow([]);
+  worksheet.addRow(['Phone Number', 'Email Address']);
+  worksheet.addRow(['+1 415 555 0100', 'ada@example.com']);
+  worksheet.addRow(['+44 20 7946 0958', 'grace@example.org']);
+  worksheet.addRow(['+61 2 5550 1234', 'lin@example.net']);
+  worksheet.addRow(['ignored extra sample', 'ignored@example.net']);
+  await workbook.xlsx.writeFile(filePath);
+
+  assert.deepEqual(await getWorksheetMappingData(filePath, 0, 2), {
+    headers: ['Phone Number', 'Email Address'],
+    headerRowNumber: 2,
+    samplesByColumn: [
+      ['+1 415 555 0100', '+44 20 7946 0958', '+61 2 5550 1234'],
+      ['ada@example.com', 'grace@example.org', 'lin@example.net']
+    ]
+  });
 });
 
 test('rejects unsupported workbook extensions and worksheet indexes', async () => {

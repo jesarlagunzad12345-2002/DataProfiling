@@ -299,20 +299,41 @@ async function* iterateWorksheetRows(filePath, worksheetIndex) {
 }
 
 async function getWorksheetHeaders(filePath, worksheetIndex, columnCount) {
-  let firstRow = null;
+  const preview = await getWorksheetMappingData(filePath, worksheetIndex, columnCount, 0);
+  return preview.headers;
+}
+
+async function getWorksheetMappingData(filePath, worksheetIndex, columnCount, sampleLimit = 3) {
+  let headers = null;
+  let headerRowNumber = 0;
+  const samplesByColumn = Array.from({ length: columnCount }, () => []);
   for await (const row of iterateWorksheetRows(filePath, worksheetIndex)) {
-    if (!firstRow && row.values.some((value, index) => index > 0 && normalizeCellValue(value).trim() !== '')) {
-      firstRow = row;
+    if (!headers && row.values.some((value, index) => index > 0 && normalizeCellValue(value).trim() !== '')) {
+      headerRowNumber = row.rowNumber;
+      headers = Array.from({ length: columnCount }, (_, index) =>
+        normalizeCellValue(row.values[index + 1])
+      );
+      if (sampleLimit === 0) break;
+      continue;
     }
+    if (!headers || row.rowNumber <= headerRowNumber) continue;
+    for (let index = 0; index < columnCount; index += 1) {
+      if (samplesByColumn[index].length < sampleLimit) {
+        samplesByColumn[index].push(normalizeCellValue(row.values[index + 1]));
+      }
+    }
+    if (samplesByColumn.every((samples) => samples.length >= sampleLimit)) break;
   }
-  if (!firstRow) return Array.from({ length: columnCount }, (_, index) => '');
-  return Array.from({ length: columnCount }, (_, index) =>
-    normalizeCellValue(firstRow.values[index + 1])
-  );
+  return {
+    headers: headers || Array.from({ length: columnCount }, () => ''),
+    headerRowNumber,
+    samplesByColumn
+  };
 }
 
 module.exports = {
   iterateWorksheetRows,
   getWorksheetHeaders,
+  getWorksheetMappingData,
   LEGACY_XLS_MAX_BYTES
 };

@@ -30,6 +30,7 @@
     <div><span class="summary-label">ESTIMATED ROWS</span><b><%= Number(selectedSource.worksheet.rowCount).toLocaleString() %></b></div>
     <div><span class="summary-label">COLUMNS</span><b><%= Number(selectedSource.worksheet.columnCount).toLocaleString() %></b></div>
   </section>
+  <% if (mappingReview && mappingReview.reusedSavedMapping) { %><p class="mapping-memory-note profiling-mapping-note"><i data-lucide="sparkles"></i> Your approved Standard Data Format mapping was reused to preselect profiling columns. Review the selections before starting.</p><% } %>
   <section class="panel profiling-config-panel">
     <div class="panel-heading"><div><h2>Configure profiling</h2><p>Choose column mappings and duplicate comparison behavior before analysis.</p></div><span class="upload-badge"><i data-lucide="shield-check"></i> Read-only analysis</span></div>
     <form action="/profiling" method="post" class="profiling-form">

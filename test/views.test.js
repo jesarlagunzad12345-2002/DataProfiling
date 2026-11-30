@@ -2,6 +2,7 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const ejs = require('ejs');
 const test = require('node:test');
+const { STANDARD_FIELDS, buildMappingReview } = require('../services/columnMappingService');
 
 const viewsDirectory = path.join(__dirname, '..', 'views');
 
@@ -148,11 +149,17 @@ test('upload and worksheet preview screens render with empty and populated state
     preview: {
       headers: ['Column 1'],
       rows: [['safe value']]
-    }
+    },
+    mappingReview: buildMappingReview(['Email']),
+    mappingSchemaReady: true,
+    standardFields: STANDARD_FIELDS,
+    mappingErrorMessage: null
   });
   assert.match(previewHtml, /READ-ONLY WORKSHEET PREVIEW/);
   assert.match(previewHtml, /safe value/);
   assert.match(previewHtml, /Original workbook remains unchanged/);
+  assert.match(previewHtml, /Smart column mapping/);
+  assert.match(previewHtml, /EMAIL/);
 });
 
 test('profiling setup and results render saved analysis data with escaped workbook values', async () => {
@@ -468,6 +475,8 @@ test('export configuration and summary views show selections and required before
       columns: [{ index: 0, name: 'Name' }, { index: 1, name: 'Email' }]
     }],
     recentExports: [],
+    standardExportReady: true,
+    standardFieldCount: 58,
     errorMessage: null
   });
   assert.match(settingsHtml, /name="exportType"/);
@@ -476,6 +485,7 @@ test('export configuration and summary views show selections and required before
   assert.match(settingsHtml, /value="0:1"/);
   assert.match(settingsHtml, /name="selection"/);
   assert.match(settingsHtml, /Original workbook \(untouched exact copy\)/);
+  assert.match(settingsHtml, /Standard Data Format \(mapped fields\)/);
   assert.match(settingsHtml, /name="_csrf" value="export-token"/);
 
   const detailHtml = await ejs.renderFile(path.join(viewsDirectory, 'export-detail.ejs'), {
@@ -502,4 +512,27 @@ test('export configuration and summary views show selections and required before
   assert.match(detailHtml, /Approved modifications/);
   assert.match(detailHtml, /Rejected modifications/);
   assert.match(detailHtml, /href="\/exports\/12\/download"/);
+
+  const standardDetailHtml = await ejs.renderFile(path.join(viewsDirectory, 'export-detail.ejs'), {
+    ...shell,
+    isExpired: false,
+    exportItem: {
+      id: 13,
+      filename: 'customers-standard-data-format.xlsx',
+      original_name: 'customers.xlsx',
+      export_type: 'standard',
+      record_filter: 'all',
+      record_count: 21,
+      complete_count: null,
+      incomplete_count: null,
+      approved_change_count: 0,
+      rejected_change_count: 0,
+      worksheet_count: 1,
+      column_count: 58,
+      created_at: new Date('2026-11-21T11:01:02Z'),
+      expires_at: new Date('2026-11-22T11:01:02Z')
+    }
+  });
+  assert.match(standardDetailHtml, /uses the approved worksheet mappings/);
+  assert.doesNotMatch(standardDetailHtml, /Run Data Profiling on every selected worksheet/);
 });

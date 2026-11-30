@@ -1,6 +1,7 @@
 const exportType = document.querySelector('#export-type');
 const selection = document.querySelector('[data-export-selection]');
 const originalNote = document.querySelector('[data-original-note]');
+const standardNote = document.querySelector('[data-standard-note]');
 const recordFilter = document.querySelector('[data-cleaned-filter] select');
 const toggleAll = document.querySelector('[data-export-toggle-all]');
 const exportForm = document.querySelector('[data-export-form]');
@@ -9,14 +10,16 @@ const selectionValue = document.querySelector('[data-export-selection-value]');
 function updateExportForm() {
   if (!exportType || !selection) return;
   const isOriginal = exportType.value === 'original';
+  const isStandard = exportType.value === 'standard';
   const isCleaned = exportType.value === 'cleaned';
   selection.classList.toggle('export-selection-disabled', isOriginal);
   if (originalNote) originalNote.hidden = !isOriginal;
+  if (standardNote) standardNote.hidden = !isStandard;
   if (recordFilter) recordFilter.disabled = !isCleaned;
   for (const sheet of selection.querySelectorAll('[data-export-sheet]')) {
     sheet.disabled = isOriginal;
     for (const column of selection.querySelectorAll(`[data-export-column="${sheet.value}"]`)) {
-      column.disabled = isOriginal || !sheet.checked;
+      column.disabled = isOriginal || isStandard || !sheet.checked;
     }
   }
 }
@@ -45,7 +48,7 @@ if (exportForm && selectionValue) {
       .map((checkbox) => checkbox.value);
     selectionValue.value = JSON.stringify({
       worksheetIndexes: selectedSheets,
-      columns: selectedColumns
+      columns: exportType.value === 'standard' ? [] : selectedColumns
     });
   });
 }

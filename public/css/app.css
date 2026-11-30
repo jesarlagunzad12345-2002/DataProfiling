@@ -687,3 +687,35 @@ tbody tr:hover { background: #fcfcff; }
   .export-summary-grid { gap: 8px; padding: 14px; }
   .export-summary-grid article { padding: 12px; }
 }
+
+/* Smart column mapping */
+.mapping-review-panel { margin-bottom: 18px; overflow: hidden; }
+.mapping-review-panel .panel-heading { border-bottom: 1px solid #f0f1f5; }
+.mapping-review-form { padding: 16px 20px 20px; }
+.mapping-review-table { min-width: 1080px; }
+.mapping-review-table td { vertical-align: middle; }
+.mapping-review-table td:first-child b { display: block; color: #374056; }
+.mapping-review-table td:nth-child(5) { max-width: 260px; overflow-wrap: anywhere; color: #687189; }
+.mapping-review-table select { min-width: 190px; max-width: 250px; height: 36px; padding: 0 9px; border: 1px solid #e3e6ee; border-radius: 8px; color: #3d465d; background: #fff; font: inherit; }
+.mapping-status { display: inline-flex; padding: 5px 8px; border-radius: 99px; color: #53617b; background: #f0f2f7; font-size: 8px; font-weight: 700; white-space: nowrap; }
+.mapping-status-automatically-matched { color: #28725b; background: #e8f6f0; }
+.mapping-status-needs-review, .mapping-status-duplicate-mapping { color: #9a6416; background: #fff5df; }
+.mapping-status-unmatched { color: #737c90; background: #f0f2f7; }
+.mapping-warning { display: block; margin-top: 4px; color: #a34043; font-size: 8px; }
+.mapping-memory-note { display: flex; align-items: center; gap: 7px; padding: 0 20px 12px; margin: 0; color: #477a6e; font-size: 10px; }
+.mapping-memory-note i { width: 14px; height: 14px; flex: 0 0 auto; }
+.mapping-missing-fields { margin: 0 20px 14px; padding: 11px 13px; border: 1px solid #f0dfb8; border-radius: 8px; background: #fffaf0; color: #805c1d; font-size: 10px; }
+.mapping-missing-fields summary { cursor: pointer; }
+.mapping-field-tags { display: flex; flex-wrap: wrap; gap: 6px; padding-top: 11px; }
+.mapping-field-tag { padding: 5px 7px; border-radius: 6px; color: #815d22; background: #fff1d2; font-size: 8px; }
+.mapping-partial-confirmation { margin: 14px 0 0; color: #76591e; font-size: 10px; line-height: 1.5; }
+.mapping-partial-confirmation input { flex: 0 0 auto; margin: 2px 0 0; accent-color: var(--blue); }
+.mapping-submit { margin-top: 15px; }
+.mapping-next-step { padding: 0 20px 20px; }
+
+@media (max-width: 600px) {
+  .mapping-review-form { padding: 14px; }
+  .mapping-memory-note { padding-right: 14px; padding-left: 14px; }
+  .mapping-missing-fields { margin-right: 14px; margin-left: 14px; }
+  .mapping-next-step { padding-right: 14px; padding-left: 14px; }
+}

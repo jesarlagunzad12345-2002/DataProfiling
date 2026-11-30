@@ -1,6 +1,6 @@
 # ClearSheet — Data Profiling & Excel Cleaning Platform
 
-Phase 1 establishes authentication, a protected dashboard, private Excel workbook upload, worksheet metadata, read-only previews, and upload history. Phase 2 adds saved, read-only data profiling. Phase 3 adds preview-first Word Manipulation. Phase 4 adds manual review, approval, rejection, and an audit trail. Phase 5 adds private Excel exports. Original uploads remain unchanged, and no online company research or enrichment is implemented.
+Phase 1 establishes authentication, a protected dashboard, private Excel workbook upload, worksheet metadata, read-only previews, and upload history. Phase 2 adds saved, read-only data profiling. Phase 3 adds preview-first Word Manipulation. Phase 4 adds manual review, approval, rejection, and an audit trail. Phase 5 adds private Excel exports. Phase 10 adds reviewed smart column mapping and Standard Data Format exports. Original uploads remain unchanged, and no online company research or enrichment is implemented.
 
 ## Requirements
 
@@ -119,12 +119,22 @@ The profiler streams `.xlsx` worksheet rows and writes results in batches. Legac
 | `review_changes` | Profiling and word-operation proposals, cell values, source, status, and reviewer |
 | `review_audit` | Per-user edits, approvals, and rejections with before/after values and timestamps |
 | `excel_exports` | Export owner, source upload, type/filter, stored filename, row/change summary, creation time, and expiration |
+| `column_mapping_configs` | User-approved source-header to Standard Data Format mappings and reusable header signatures |
+| `column_mapping_audit` | Historical approved mapping configurations with source headers and mapped fields |
 
 Duplicate fingerprints are HMACs scoped to a profiling run; profiling never updates the original upload. Address parsing is deliberately limited to supported, delimited formats and reports ambiguity rather than filling unknown components. Country aliases use a local ISO country dataset and do not call online enrichment services.
 
 ### Phase 9 anomaly detection
 
 For an existing database with Phase 8 already applied, execute [`database/phase9-anomaly-detection.sql`](./database/phase9-anomaly-detection.sql) in Workbench, then restart the app. Findings use the worksheet's actual header names and selected field mappings; they do not impose a new column order or rewrite imported data. Numeric distribution outliers are low-severity review prompts, and accepted exceptions remain recorded in the anomaly audit history.
+
+## Phase 10 Smart Column Mapping
+
+For an existing database, execute [`database/phase10-smart-column-mapping.sql`](./database/phase10-smart-column-mapping.sql) in Workbench after the earlier phase migrations, then restart the app. The migration adds `column_mapping_configs` and extends the export type enum; existing uploads and export history are retained.
+
+Open an uploaded worksheet preview to review its detected format, suggested Standard Data Format field for each source column, match confidence, sample values, duplicate headers, and missing required fields. All 58 fields supplied for the Standard Data Format are treated as required. Partial files remain usable: users must acknowledge missing required fields when saving a partial mapping, and standardized exports leave unmapped targets blank. Duplicate target mappings are rejected. Approved mapping memory is private to the user and reused for identical or sufficiently similar headers; manual changes remain separate from source headers and cell values.
+
+Standard Data Format export is available after a mapping has been reviewed and saved for each selected worksheet. It writes the fields in the supplied order and streams source rows into a new `.xlsx` file. Existing `.xlsx` and `.xls` upload, preview, profiling, and original-export behavior is retained; original exports remain byte-for-byte copies.
 
 ## Phase 3 Word Manipulation
 
@@ -168,7 +178,7 @@ Forgot-password provides account-support guidance; no email service or self-serv
 - Sensitive files are outside the public static directory, use random server-side names, and require authenticated owner-scoped routes. State-changing forms use CSRF validation; the application does not enable cross-origin access.
 - HTTP errors and background profiling failures are logged as structured events without request bodies, passwords, SQL text, or workbook cell values.
 - For a remote MySQL server, set `DB_SSL=true` to require verified TLS. If the server uses a private CA, set `DB_SSL_CA` to the CA certificate path. Keep both settings in the private `.env` file.
-- Database reads use parameterized values and the schema includes indexes for user-, upload-, status-, and time-scoped access. No new tables are required.
+- Database reads use parameterized values and the schema includes indexes for user-, upload-, status-, and time-scoped access. Phase 10 adds the user-scoped `column_mapping_configs` table.
 - Fresh databases receive `idx_profile_runs_user_status_source` for latest-run lookups. For an existing database, check `SHOW INDEX FROM profiling_runs`; only if that index is absent, apply `ALTER TABLE profiling_runs ADD INDEX idx_profile_runs_user_status_source (user_id, status, upload_id, worksheet_index, id);`.
 
 The profiling queue remains process-local and serial; it is bounded to prevent unbounded memory growth, but queued work is not durable across restarts. BullMQ/Redis is not configured. For multi-instance production deployments, configure shared session and rate-limit storage and a durable job queue before scaling horizontally. MySQL should use a dedicated least-privilege account, network restrictions, TLS when remote, and regular backups.

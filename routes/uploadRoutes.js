@@ -30,6 +30,13 @@ router.post(
   verifyCsrfToken,
   uploadController.postUpload
 );
+router.post(
+  '/uploads/:uploadId/worksheets/:worksheetIndex/mapping',
+  requireAuthentication,
+  createOperationLimiter(20),
+  verifyCsrfToken,
+  uploadController.postSaveColumnMapping
+);
 router.get('/uploads/:uploadId/worksheets/:worksheetIndex', requireAuthentication, uploadController.getUploadPreview);
 
 module.exports = router;

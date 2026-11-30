@@ -29,21 +29,30 @@ async function initializeApp() {
     app.locals.manipulationSchemaReady = false;
     app.locals.reviewSchemaReady = false;
     app.locals.exportSchemaReady = false;
+    app.locals.mappingSchemaReady = false;
+    app.locals.standardExportReady = false;
     return { app, exportService: null, exportSchemaReady: false };
   }
   const profilingModel = require('./models/profilingModel');
   const manipulationModel = require('./models/manipulationModel');
   const reviewModel = require('./models/reviewModel');
   const exportModel = require('./models/exportModel');
+  const columnMappingModel = require('./models/columnMappingModel');
   const exportService = require('./services/exportService');
   const missingProfilingTables = await profilingModel.getMissingProfilingTables();
   const missingManipulationTables = await manipulationModel.getMissingManipulationTables();
   const reviewSchemaIssues = await reviewModel.getReviewSchemaIssues();
   const exportSchemaIssues = await exportModel.getExportSchemaIssues();
+  const mappingSchemaIssues = await columnMappingModel.getMappingSchemaIssues();
+  const standardExportSchemaIssues = await exportModel.getStandardExportSchemaIssues();
   const profilingSchemaReady = missingProfilingTables.length === 0;
   const manipulationSchemaReady = missingManipulationTables.length === 0;
   const reviewSchemaReady = reviewSchemaIssues.length === 0;
   const exportSchemaReady = exportSchemaIssues.length === 0 && reviewSchemaReady;
+  const mappingSchemaReady = mappingSchemaIssues.length === 0;
+  const standardExportReady = exportSchemaReady
+    && mappingSchemaReady
+    && standardExportSchemaIssues.length === 0;
   if (profilingSchemaReady) {
     await profilingModel.markInterruptedRuns();
   } else {
@@ -73,6 +82,16 @@ async function initializeApp() {
       console.error('Unable to clean expired exports during startup:', error.code || error.message);
     }
   }
+  if (!mappingSchemaReady) {
+    console.warn(
+      `Smart Column Mapping is disabled until database/phase10-smart-column-mapping.sql is applied. Missing tables or columns: ${mappingSchemaIssues.join(', ')}`
+    );
+  }
+  if (mappingSchemaReady && standardExportSchemaIssues.length) {
+    console.warn(
+      `Standard Data Format export is disabled until the Phase 10 migration updates: ${standardExportSchemaIssues.join(', ')}`
+    );
+  }
 
   const { createApp } = require('./app');
   const app = createApp();
@@ -80,6 +99,8 @@ async function initializeApp() {
   app.locals.manipulationSchemaReady = manipulationSchemaReady;
   app.locals.reviewSchemaReady = reviewSchemaReady;
   app.locals.exportSchemaReady = exportSchemaReady;
+  app.locals.mappingSchemaReady = mappingSchemaReady;
+  app.locals.standardExportReady = standardExportReady;
   try {
     await app.locals.sessionStoreReady;
   } catch (error) {

@@ -1,9 +1,11 @@
 const path = require('node:path');
 const profilingModel = require('../models/profilingModel');
 const uploadModel = require('../models/uploadModel');
+const columnMappingModel = require('../models/columnMappingModel');
 const { getWorksheetHeaders } = require('../services/excelStreamService');
 const { getCountryOptions } = require('../services/countryService');
 const { enqueueProfilingRun } = require('../services/profilingQueue');
+const { getSavedMapping, buildMappingReview } = require('../services/columnMappingService');
 const storagePaths = require('../config/storagePaths');
 
 const uploadsDirectory = storagePaths.uploads;
@@ -100,6 +102,36 @@ async function renderSetup(req, res, { sourceValue = '', errorMessage = null } =
     profilingModel.listRecentRuns(req.session.user.id, 10)
   ]);
   const selectedSource = setup.selectedSource;
+  const mappingSchemaReady = req.app.locals.mappingSchemaReady !== false;
+  let mappingReview = null;
+  if (selectedSource && mappingSchemaReady) {
+    const savedConfigs = await columnMappingModel.listRecentMappingsForUser(req.session.user.id);
+    const savedMapping = getSavedMapping(setup.headers, savedConfigs);
+    if (savedMapping) {
+      mappingReview = buildMappingReview(setup.headers, [], savedMapping, true);
+    }
+  }
+  const mappedColumn = (fields) => {
+    if (!mappingReview) return '';
+    const column = mappingReview.columns.find((item) => fields.includes(item.selectedField));
+    return column ? String(column.sourceColumnIndex) : '';
+  };
+  const suggestedColumns = selectedSource
+    ? {
+      phone: mappedColumn(['PHONE', 'MOBILE', 'DIRECTNO'])
+        || detectColumn(setup.headers, /phone|mobile|telephone|tel/i),
+      email: mappedColumn(['EMAIL', 'COMPANY EMAIL'])
+        || detectColumn(setup.headers, /e[\s_-]?mail/i),
+      address: mappedColumn(['ADDRESS1'])
+        || detectColumn(setup.headers, /address|street|location/i),
+      country: mappedColumn(['COUNTRY'])
+        || detectColumn(setup.headers, /country|nation/i),
+      company: mappedColumn(['COMPANY'])
+        || detectColumn(setup.headers, /company|organisation|organization|business|firm/i),
+      name: mappedColumn(['FIRSTNAME', 'LASTNAME'])
+        || detectColumn(setup.headers, /^(?:contact|customer|person|full|first|last)?[\s_-]*(?:name)$/i)
+    }
+    : {};
   res.render('profiling-setup', {
     title: 'Data Profiling',
     activePage: 'profiling',
@@ -109,16 +141,8 @@ async function renderSetup(req, res, { sourceValue = '', errorMessage = null } =
     columnNames: selectedSource
       ? setup.headers.map((header, index) => makeColumnName(header, index, true))
       : [],
-    suggestedColumns: selectedSource
-      ? {
-        phone: detectColumn(setup.headers, /phone|mobile|telephone|tel/i),
-        email: detectColumn(setup.headers, /e[\s_-]?mail/i),
-        address: detectColumn(setup.headers, /address|street|location/i),
-        country: detectColumn(setup.headers, /country|nation/i),
-        company: detectColumn(setup.headers, /company|organisation|organization|business|firm/i),
-        name: detectColumn(setup.headers, /^(?:contact|customer|person|full|first|last)?[\s_-]*(?:name)$/i)
-      }
-      : {},
+    suggestedColumns,
+    mappingReview,
     countryOptions,
     recentRuns,
     errorMessage: errorMessage || setup.sourceError
