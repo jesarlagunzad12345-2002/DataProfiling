@@ -7,7 +7,7 @@
     <div class="error-code"><%= statusCode %></div>
     <h1><%= title %></h1>
     <p class="muted"><%= message %></p>
-    <a href="<%= currentUser ? '/dashboard' : '/login' %>" class="button button-primary">Return to workspace</a>
+    <a href="<%= typeof returnPath !== 'undefined' && returnPath ? returnPath : (currentUser ? '/dashboard' : '/login') %>" class="button button-primary">Return to workspace</a>
   </main>
 </body>
 </html>

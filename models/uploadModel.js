@@ -4,11 +4,19 @@ function escapeLike(value) {
   return value.replace(/[!%_]/g, '!$&');
 }
 
-async function createUpload(connection, { userId, originalName, storedName, extension, size, worksheets }) {
+async function createUpload(connection, {
+  userId,
+  originalName,
+  storedName,
+  extension,
+  size,
+  worksheets,
+  submissionToken
+}) {
   const [uploadResult] = await connection.execute(
-    `INSERT INTO uploads (user_id, original_name, stored_name, file_extension, file_size)
-     VALUES (?, ?, ?, ?, ?)`,
-    [userId, originalName, storedName, extension, size]
+    `INSERT INTO uploads (user_id, original_name, stored_name, file_extension, file_size, submission_token)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+    [userId, originalName, storedName, extension, size, submissionToken]
   );
   const uploadId = uploadResult.insertId;
   for (const [worksheetIndex, worksheet] of worksheets.entries()) {
@@ -19,6 +27,34 @@ async function createUpload(connection, { userId, originalName, storedName, exte
     );
   }
   return uploadId;
+}
+
+async function getUploadIdBySubmissionToken(userId, submissionToken) {
+  const [uploads] = await pool.execute(
+    'SELECT id FROM uploads WHERE user_id = ? AND submission_token = ? LIMIT 1',
+    [userId, submissionToken]
+  );
+  return uploads[0] ? uploads[0].id : null;
+}
+
+async function getUploadIdempotencySchemaIssues() {
+  const [columns, indexes] = await Promise.all([
+    pool.execute(
+      `SELECT COLUMN_NAME FROM information_schema.COLUMNS
+       WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'uploads'
+         AND COLUMN_NAME = 'submission_token'`
+    ),
+    pool.execute(
+      `SELECT INDEX_NAME FROM information_schema.STATISTICS
+       WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'uploads'
+         AND INDEX_NAME = 'uq_uploads_user_submission_token' AND NON_UNIQUE = 0
+       GROUP BY INDEX_NAME`
+    )
+  ]);
+  const issues = [];
+  if (!columns[0].length) issues.push('uploads.submission_token');
+  if (!indexes[0].length) issues.push('uq_uploads_user_submission_token');
+  return issues;
 }
 
 async function listUploadsForUser(userId, { page = 1, pageSize = 10, search = '' } = {}) {
@@ -74,6 +110,8 @@ async function getDashboardSummary(userId) {
 
 module.exports = {
   createUpload,
+  getUploadIdBySubmissionToken,
+  getUploadIdempotencySchemaIssues,
   listUploadsForUser,
   getUploadForUser,
   getDashboardSummary

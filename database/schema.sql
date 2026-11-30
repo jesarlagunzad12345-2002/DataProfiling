@@ -24,9 +24,11 @@ CREATE TABLE IF NOT EXISTS uploads (
   stored_name VARCHAR(41) NOT NULL,
   file_extension ENUM('xlsx', 'xls') NOT NULL,
   file_size BIGINT UNSIGNED NOT NULL,
+  submission_token CHAR(36) NULL,
   uploaded_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
   UNIQUE KEY uq_uploads_stored_name (stored_name),
+  UNIQUE KEY uq_uploads_user_submission_token (user_id, submission_token),
   KEY idx_uploads_user_uploaded (user_id, uploaded_at),
   CONSTRAINT fk_uploads_user FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
 ) ENGINE=InnoDB;

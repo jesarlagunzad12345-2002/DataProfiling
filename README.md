@@ -136,6 +136,10 @@ Open an uploaded worksheet preview to review its detected format, suggested Stan
 
 Standard Data Format export is available after a mapping has been reviewed and saved for each selected worksheet. It writes the fields in the supplied order and streams source rows into a new `.xlsx` file. Existing `.xlsx` and `.xls` upload, preview, profiling, and original-export behavior is retained; original exports remain byte-for-byte copies.
 
+### Upload retry protection
+
+For an existing database, apply [`database/upload-submission-idempotency.sql`](./database/upload-submission-idempotency.sql) and restart the app. Each upload form uses a unique submission token, and the database prevents repeated submissions of that form from creating duplicate workbook records. The upload button is disabled while a submission is processing; existing upload history is retained.
+
 ## Phase 3 Word Manipulation
 
 1. Apply the current [`database/schema.sql`](./database/schema.sql) in Workbench as a MySQL administrator, then restart the app. It adds `manipulation_jobs`, `manipulation_history`, and `manipulation_cell_changes`.

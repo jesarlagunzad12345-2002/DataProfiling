@@ -120,6 +120,8 @@ test('upload and worksheet preview screens render with empty and populated state
     title: 'Excel Upload',
     activePage: 'uploads',
     csrfToken: 'token',
+    uploadToken: '123e4567-e89b-42d3-a456-426614174000',
+    uploadIdempotencyReady: true,
     currentUser: { username: 'analyst', email: 'analyst@example.com' },
     notice: null
   };
@@ -135,6 +137,8 @@ test('upload and worksheet preview screens render with empty and populated state
   assert.match(uploadsHtml, /name="workbook"/);
   assert.match(uploadsHtml, /No workbooks yet/);
   assert.match(uploadsHtml, /name="_csrf" value="token"/);
+  assert.match(uploadsHtml, /name="uploadToken" value="123e4567-e89b-42d3-a456-426614174000"/);
+  assert.match(uploadsHtml, /data-upload-submit/);
 
   const previewHtml = await ejs.renderFile(path.join(viewsDirectory, 'upload-preview.ejs'), {
     ...shell,

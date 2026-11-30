@@ -12,6 +12,14 @@ router.get('/uploads', requireAuthentication, uploadController.getUploads);
 router.post(
   '/uploads',
   requireAuthentication,
+  (req, res, next) => {
+    if (req.app.locals.uploadIdempotencyReady === false) {
+      return uploadController.getUploads(req, res, {
+        errorMessage: 'Apply database/upload-submission-idempotency.sql and restart the app before uploading workbooks.'
+      }).catch(next);
+    }
+    return next();
+  },
   uploadLimiter,
   (req, res, next) => workbookUpload.single('workbook')(req, res, (error) => {
     if (!error) return next();

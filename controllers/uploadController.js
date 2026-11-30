@@ -1,3 +1,4 @@
+const crypto = require('node:crypto');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { pool } = require('../config/database');
@@ -17,6 +18,8 @@ const { getWorksheetMappingData } = require('../services/excelStreamService');
 
 const uploadsDirectory = storagePaths.uploads;
 const PAGE_SIZE = 10;
+const UPLOAD_TOKEN_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const UPLOAD_IDEMPOTENCY_MIGRATION_MESSAGE = 'Apply database/upload-submission-idempotency.sql and restart the app before uploading workbooks.';
 
 function setNotice(req, message) {
   req.session.notice = message;
@@ -26,6 +29,7 @@ async function getUploads(req, res, options = {}) {
   const search = typeof req.query.search === 'string' ? req.query.search.trim().slice(0, 100) : '';
   const parsedPage = Number(req.query.page);
   const page = Number.isSafeInteger(parsedPage) && parsedPage > 0 ? parsedPage : 1;
+  const uploadIdempotencyReady = !req.app || req.app.locals.uploadIdempotencyReady !== false;
   const result = await uploadModel.listUploadsForUser(req.session.user.id, {
     page,
     pageSize: PAGE_SIZE,
@@ -39,14 +43,33 @@ async function getUploads(req, res, options = {}) {
     page: Math.min(page, pageCount),
     pageCount,
     search,
-    errorMessage: options.errorMessage || null,
+    uploadToken: crypto.randomUUID(),
+    uploadIdempotencyReady,
+    errorMessage: options.errorMessage || (uploadIdempotencyReady ? null : UPLOAD_IDEMPOTENCY_MIGRATION_MESSAGE),
     successMessage: options.successMessage || null
   });
+}
+
+async function removeRejectedUpload(filePath) {
+  try {
+    await fs.unlink(filePath);
+  } catch (cleanupError) {
+    if (cleanupError.code !== 'ENOENT') {
+      console.error('Failed to remove rejected upload:', cleanupError.message);
+    }
+  }
 }
 
 async function postUpload(req, res, next) {
   if (!req.file) {
     return getUploads(req, res, { errorMessage: 'Choose a workbook to upload.' });
+  }
+  const submissionToken = req.body && req.body.uploadToken;
+  if (typeof submissionToken !== 'string' || !UPLOAD_TOKEN_PATTERN.test(submissionToken)) {
+    await removeRejectedUpload(req.file.path);
+    return getUploads(req, res, {
+      errorMessage: 'This upload form has expired. Reload the page and choose the workbook again.'
+    });
   }
 
   let connection;
@@ -62,7 +85,8 @@ async function postUpload(req, res, next) {
       storedName: req.file.filename,
       extension: extension.slice(1),
       size: req.file.size,
-      worksheets
+      worksheets,
+      submissionToken
     });
     await connection.commit();
     setNotice(req, `${originalName || 'Workbook'} was uploaded and is ready to preview.`);
@@ -75,10 +99,20 @@ async function postUpload(req, res, next) {
         console.error('Upload transaction rollback failed:', rollbackError.code || rollbackError.message);
       }
     }
-    try {
-      await fs.unlink(req.file.path);
-    } catch (cleanupError) {
-      if (cleanupError.code !== 'ENOENT') console.error('Failed to remove rejected upload:', cleanupError.message);
+    await removeRejectedUpload(req.file.path);
+    if (error.code === 'ER_DUP_ENTRY') {
+      try {
+        const existingUploadId = await uploadModel.getUploadIdBySubmissionToken(
+          req.session.user.id,
+          submissionToken
+        );
+        if (existingUploadId) {
+          setNotice(req, 'This upload was already received. No duplicate workbook was created.');
+          return res.redirect('/uploads');
+        }
+      } catch (lookupError) {
+        return next(lookupError);
+      }
     }
     if (error instanceof WorkbookValidationError) {
       return getUploads(req, res, { errorMessage: error.message });

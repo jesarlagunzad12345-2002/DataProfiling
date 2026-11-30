@@ -29,10 +29,10 @@ const workbookUpload = multer({
   limits: {
     fileSize: maxSizeMb * 1024 * 1024,
     files: 1,
-    fields: 1,
+    fields: 2,
     fieldSize: 10 * 1024,
     fieldNameSize: 100,
-    parts: 2
+    parts: 3
   },
   fileFilter(req, file, callback) {
     const extension = path.extname(file.originalname).toLowerCase();

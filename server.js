@@ -37,6 +37,7 @@ async function initializeApp() {
   const manipulationModel = require('./models/manipulationModel');
   const reviewModel = require('./models/reviewModel');
   const exportModel = require('./models/exportModel');
+  const uploadModel = require('./models/uploadModel');
   const columnMappingModel = require('./models/columnMappingModel');
   const exportService = require('./services/exportService');
   const missingProfilingTables = await profilingModel.getMissingProfilingTables();
@@ -45,6 +46,7 @@ async function initializeApp() {
   const exportSchemaIssues = await exportModel.getExportSchemaIssues();
   const mappingSchemaIssues = await columnMappingModel.getMappingSchemaIssues();
   const standardExportSchemaIssues = await exportModel.getStandardExportSchemaIssues();
+  const uploadIdempotencySchemaIssues = await uploadModel.getUploadIdempotencySchemaIssues();
   const profilingSchemaReady = missingProfilingTables.length === 0;
   const manipulationSchemaReady = missingManipulationTables.length === 0;
   const reviewSchemaReady = reviewSchemaIssues.length === 0;
@@ -53,6 +55,12 @@ async function initializeApp() {
   const standardExportReady = exportSchemaReady
     && mappingSchemaReady
     && standardExportSchemaIssues.length === 0;
+  const uploadIdempotencyReady = uploadIdempotencySchemaIssues.length === 0;
+  if (!uploadIdempotencyReady) {
+    console.warn(
+      `Excel uploads are disabled until database/upload-submission-idempotency.sql is applied. Missing columns or indexes: ${uploadIdempotencySchemaIssues.join(', ')}`
+    );
+  }
   if (profilingSchemaReady) {
     await profilingModel.markInterruptedRuns();
   } else {
@@ -101,6 +109,7 @@ async function initializeApp() {
   app.locals.exportSchemaReady = exportSchemaReady;
   app.locals.mappingSchemaReady = mappingSchemaReady;
   app.locals.standardExportReady = standardExportReady;
+  app.locals.uploadIdempotencyReady = uploadIdempotencyReady;
   try {
     await app.locals.sessionStoreReady;
   } catch (error) {
