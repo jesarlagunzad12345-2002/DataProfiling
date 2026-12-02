@@ -157,3 +157,104 @@ test('writes review audit actions using the database enum values', async () => {
     reviewModel.insertAudit = saved.insertAudit;
   }
 });
+
+test('rejects one and multiple records once, preserving values and preventing retry audits', async (t) => {
+  const changes = new Map([
+    [12, {
+      id: 12,
+      upload_id: 8,
+      user_id: 3,
+      worksheet_index: 0,
+      cell_reference: 'A2',
+      original_value_json: '"original-one"',
+      proposed_value_json: '"proposed-one"',
+      status: 'pending',
+      is_actionable: true,
+      source_history_id: null
+    }],
+    [13, {
+      id: 13,
+      upload_id: 8,
+      user_id: 3,
+      worksheet_index: 0,
+      cell_reference: 'A3',
+      original_value_json: '"original-two"',
+      proposed_value_json: '"proposed-two"',
+      status: 'pending',
+      is_actionable: true,
+      source_history_id: null
+    }],
+    [14, {
+      id: 14,
+      upload_id: 8,
+      user_id: 3,
+      worksheet_index: 0,
+      cell_reference: 'A4',
+      original_value_json: '"original-three"',
+      proposed_value_json: '"proposed-three"',
+      status: 'requires_review',
+      is_actionable: false,
+      source_history_id: null
+    }]
+  ]);
+  const auditRows = [];
+  const reviewUpdates = [];
+  const connection = {
+    commitCount: 0,
+    rollbackCount: 0,
+    async beginTransaction() {},
+    async commit() { this.commitCount += 1; },
+    async rollback() { this.rollbackCount += 1; },
+    release() {}
+  };
+  t.mock.method(pool, 'getConnection', async () => connection);
+  t.mock.method(reviewModel, 'getChangesForUpdate', async (_connection, userId, ids) => {
+    assert.equal(userId, 3);
+    return ids.map((id) => changes.get(id)).filter(Boolean);
+  });
+  t.mock.method(reviewModel, 'lockUpload', async (_connection, userId, uploadId) => {
+    assert.equal(userId, 3);
+    return { id: uploadId };
+  });
+  t.mock.method(reviewModel, 'updateChange', async (_connection, change, update) => {
+    change.status = update.status;
+    reviewUpdates.push({ changeId: change.id, ...update });
+  });
+  t.mock.method(reviewModel, 'insertAudit', async (_connection, rows) => {
+    auditRows.push(...rows);
+  });
+
+  const singleResult = await decideChanges(3, ['12'], 'reject');
+  const multipleResult = await decideChanges(3, ['13', '14'], 'reject');
+
+  assert.equal(singleResult.affectedCount, 1);
+  assert.equal(multipleResult.affectedCount, 2);
+  assert.equal(connection.commitCount, 2);
+  assert.deepEqual([...changes.values()].map((change) => change.status), [
+    'rejected',
+    'rejected',
+    'rejected'
+  ]);
+  assert.equal(auditRows.length, 3);
+  assert.deepEqual(auditRows.map((row) => [
+    row.userId,
+    row.action,
+    row.previousStatus,
+    row.newStatus,
+    row.originalValue,
+    row.proposedValue
+  ]), [
+    [3, 'rejected', 'pending', 'rejected', 'original-one', 'proposed-one'],
+    [3, 'rejected', 'pending', 'rejected', 'original-two', 'proposed-two'],
+    [3, 'rejected', 'requires_review', 'rejected', 'original-three', 'proposed-three']
+  ]);
+  assert.ok(reviewUpdates.every((update) => update.reviewed && update.reviewedBy === 3));
+
+  await assert.rejects(
+    decideChanges(3, ['12'], 'reject'),
+    (error) => error instanceof ReviewValidationError && /already reviewed/.test(error.message)
+  );
+  assert.equal(connection.commitCount, 2);
+  assert.equal(connection.rollbackCount, 1);
+  assert.equal(auditRows.length, 3);
+});

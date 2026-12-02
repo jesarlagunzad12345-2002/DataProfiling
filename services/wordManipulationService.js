@@ -195,6 +195,11 @@ function getWorksheet(state, worksheetIndex) {
   };
 }
 
+function getWorksheetDimensions(state, worksheetIndex) {
+  const { rowCount, columnCount } = getWorksheet(state, worksheetIndex);
+  return { rowCount, columnCount };
+}
+
 function getRawCell(state, worksheet, rowNumber, columnIndex) {
   if (state.type === 'xlsx') {
     return worksheet.getCell(rowNumber, columnIndex + 1).value;
@@ -451,6 +456,7 @@ module.exports = {
   inspectSelection,
   getWorksheetGrid,
   getWorksheetHeaders,
+  getWorksheetDimensions,
   getCellValue,
   setCellValues,
   applyChanges,

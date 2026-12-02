@@ -91,7 +91,7 @@
                 <% if (change.status === 'pending' || change.status === 'requires_review') { %>
                   <% if (change.cell_reference) { %><button class="button button-secondary button-small" type="submit" form="review-edit-<%= change.id %>">Save value</button><% } %>
                   <% if (change.status === 'pending' && change.is_actionable) { %>
-                    <form action="/review/<%= change.id %>/approve" method="post" data-review-confirm="Approve this change and apply it to the working copy?"><input type="hidden" name="_csrf" value="<%= csrfToken %>"><button class="button button-primary button-small" type="submit">Approve</button></form>
+                    <form action="/review/<%= change.id %>/approve" method="post" data-review-confirm="Approve this change and apply it to the working copy?" data-review-approve="<%= change.id %>"><input type="hidden" name="_csrf" value="<%= csrfToken %>"><input type="hidden" name="proposedValue"><input type="hidden" name="proposedValueProvided" value=""><button class="button button-primary button-small" type="submit">Approve</button></form>
                   <% } %>
                   <form action="/review/<%= change.id %>/reject" method="post" data-review-confirm="Reject this item? It will remain in the audit history."><input type="hidden" name="_csrf" value="<%= csrfToken %>"><button class="button button-secondary button-small" type="submit">Reject</button></form>
                 <% } %>

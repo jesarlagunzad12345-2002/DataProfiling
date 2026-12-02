@@ -14,7 +14,7 @@ const {
   getMissingRequiredFields,
   STANDARD_FIELDS
 } = require('../services/columnMappingService');
-const { getWorksheetMappingData } = require('../services/excelStreamService');
+const excelStreamService = require('../services/excelStreamService');
 
 const uploadsDirectory = storagePaths.uploads;
 const PAGE_SIZE = 10;
@@ -176,7 +176,7 @@ async function getUploadPreview(req, res, next, options = {}) {
       throw new Error('Stored upload path is invalid.');
     }
     const preview = await getWorksheetPreview(filePath, worksheetIndex);
-    const mappingData = await getWorksheetMappingData(
+    const mappingData = await excelStreamService.getWorksheetMappingData(
       filePath,
       worksheetIndex,
       Number(worksheet.columnCount)
@@ -242,7 +242,11 @@ async function postSaveColumnMapping(req, res, next) {
     if (!filePath.startsWith(`${uploadsDirectory}${path.sep}`)) {
       throw new Error('Stored upload path is invalid.');
     }
-    const mappingData = await getWorksheetMappingData(filePath, worksheetIndex, Number(worksheet.columnCount));
+    const mappingData = await excelStreamService.getWorksheetMappingData(
+      filePath,
+      worksheetIndex,
+      Number(worksheet.columnCount)
+    );
     let mappings;
     try {
       mappings = parseSubmittedMapping(req.body.mappingJson, mappingData.headers.length);
@@ -270,7 +274,7 @@ async function postSaveColumnMapping(req, res, next) {
     req.session.notice = missingRequiredFields.length
       ? `Mapping saved. ${missingRequiredFields.length} required Standard Data Format fields remain unmapped; their export columns will be blank.`
       : 'Column mapping saved and approved for reuse.';
-    return res.redirect(`/uploads/${uploadId}/worksheets/${worksheetIndex}`);
+    return res.redirect(303, `/profiling?source=${uploadId}:${worksheetIndex}`);
   } catch (error) {
     return next(error);
   }

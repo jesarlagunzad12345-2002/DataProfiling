@@ -7,11 +7,24 @@ const profilingModel = require('../models/profilingModel');
 const reviewModel = require('../models/reviewModel');
 const wordService = require('./wordManipulationService');
 const storagePaths = require('../config/storagePaths');
+const { validatePhone } = require('./phoneService');
+const { standardizeCountry } = require('./countryService');
+const { parseAddress } = require('./addressParser');
 
 const uploadsDirectory = storagePaths.uploads;
 const DEFAULT_WORKING_DIRECTORY = storagePaths.workingCopies;
 const MAX_EDIT_LENGTH = 32767;
 const IMPORT_PAGE_SIZE = 200;
+const MISSING_PROPOSAL_VALUES = new Set([
+  'n/a',
+  'na',
+  'none',
+  'null',
+  'unknown',
+  'missing',
+  'tbd',
+  'to be determined'
+]);
 
 class ReviewValidationError extends Error {
   constructor(message, status = 400) {
@@ -37,6 +50,147 @@ function parseColumnIndex(value) {
     return Number.isSafeInteger(index) ? index : null;
   }
   return null;
+}
+
+function parseStoredInteger(value, minimum = 0) {
+  const parsed = typeof value === 'number'
+    ? value
+    : typeof value === 'string' && /^\d+$/.test(value)
+      ? Number(value)
+      : NaN;
+  return Number.isSafeInteger(parsed) && parsed >= minimum ? parsed : null;
+}
+
+function getFindingType(change) {
+  return typeof change.source_key === 'string'
+    ? change.source_key.split(':').pop()
+    : '';
+}
+
+function isActionable(change) {
+  return change.is_actionable === true
+    || change.is_actionable === 1
+    || change.is_actionable === '1';
+}
+
+function getNonActionableApprovalMessage(change) {
+  const type = getFindingType(change);
+  if (type === 'missing') {
+    return 'Missing-value findings have no single target cell. Fill in the missing source information before approving; no values have been invented.';
+  }
+  if (type === 'duplicates') {
+    return 'Duplicate findings are review-only and have no single target cell. Compare the listed records before deciding what to change.';
+  }
+  if (type === 'address' || type === 'address-issue') {
+    return 'Enter and save a complete address with a street and locality before approving this finding.';
+  }
+  if (type === 'phone-issue') {
+    return 'Enter and save a valid phone number with its country calling code before approving this finding.';
+  }
+  if (type === 'country-issue') {
+    return 'Enter and save a recognized country name or code before approving this finding.';
+  }
+  return 'This finding must have a valid, editable cell value before it can be approved.';
+}
+
+function getApprovalValue(change, proposedValueOverride) {
+  let value;
+  if (proposedValueOverride !== undefined) {
+    value = proposedValueOverride;
+  } else {
+    if (typeof change.proposed_value_json === 'string') {
+      try {
+        value = JSON.parse(change.proposed_value_json);
+      } catch {
+        throw new ReviewValidationError('The saved proposed value is invalid. Edit it and save a valid cell value before approval.');
+      }
+    } else {
+      value = change.proposed_value_json;
+    }
+  }
+
+  if (value === null || value === undefined || (typeof value !== 'string' && typeof value !== 'number')) {
+    throw new ReviewValidationError('Enter a single cell value before approving this finding.');
+  }
+  if (!change.cell_reference || parseStoredInteger(change.column_index) === null) {
+    throw new ReviewValidationError('This finding is informational and cannot be applied to a cell.');
+  }
+
+  if (change.source_type === 'word-manipulation') {
+    if (typeof value === 'string' && value.length > MAX_EDIT_LENGTH) {
+      throw new ReviewValidationError(`Enter a value no longer than ${MAX_EDIT_LENGTH.toLocaleString()} characters.`);
+    }
+    return value;
+  }
+  if (change.source_type !== 'profiling' || typeof value !== 'string') {
+    throw new ReviewValidationError('This finding does not contain a valid text value for its target cell.');
+  }
+
+  const text = value.trim();
+  if (!text || MISSING_PROPOSAL_VALUES.has(text.toLowerCase())) {
+    throw new ReviewValidationError('Enter a complete value before approving this finding.');
+  }
+  if (text.length > MAX_EDIT_LENGTH) {
+    throw new ReviewValidationError(`Enter a value no longer than ${MAX_EDIT_LENGTH.toLocaleString()} characters.`);
+  }
+
+  const findingType = getFindingType(change);
+  if (findingType === 'phone' || findingType === 'phone-issue') {
+    const runOptions = parseJson(change.source_run_options_json, {});
+    const defaultCountry = runOptions && typeof runOptions.defaultCountry === 'string'
+      ? runOptions.defaultCountry
+      : undefined;
+    const phone = validatePhone(text, defaultCountry);
+    if (phone.status !== 'valid') {
+      throw new ReviewValidationError('Enter a valid phone number with its country calling code before approving this finding.');
+    }
+    return phone.e164;
+  }
+  if (findingType === 'country' || findingType === 'country-issue') {
+    const country = standardizeCountry(text);
+    if (!country.recognized) {
+      throw new ReviewValidationError('Enter a recognized country name or ISO code before approving this finding.');
+    }
+    return country.name;
+  }
+  if (findingType === 'address' || findingType === 'address-issue') {
+    const address = parseAddress(text);
+    if (!address.components.street || !address.components.city) {
+      throw new ReviewValidationError('Enter a complete address with a street and locality before approving this finding.');
+    }
+    return text;
+  }
+  return text;
+}
+
+function validateCellTarget(state, change) {
+  const worksheetIndex = parseStoredInteger(change.worksheet_index);
+  const row = parseStoredInteger(change.excel_row_number, 1);
+  const column = parseStoredInteger(change.column_index);
+  const columnName = typeof change.column_name === 'string' ? change.column_name.trim() : '';
+  if (worksheetIndex === null || row === null || column === null
+    || !columnName || columnName.length > 255) {
+    throw new ReviewValidationError('This finding has invalid worksheet, row, or column information. Refresh the review list before trying again.');
+  }
+
+  let dimensions;
+  try {
+    dimensions = wordService.getWorksheetDimensions(state, worksheetIndex);
+  } catch (error) {
+    if (error instanceof wordService.WordManipulationValidationError) {
+      throw new ReviewValidationError(error.message);
+    }
+    throw error;
+  }
+  if (row > dimensions.rowCount || column >= dimensions.columnCount) {
+    throw new ReviewValidationError('The target row or column no longer exists in this workbook. Sync the workbook and review the finding again.');
+  }
+  const expectedReference = `${wordService.columnToLetters(column)}${row}`;
+  if (typeof change.cell_reference !== 'string'
+    || change.cell_reference.toUpperCase() !== expectedReference) {
+    throw new ReviewValidationError('The target cell does not match the saved row and column. Sync the workbook and review the finding again.');
+  }
+  return { worksheetIndex, row, column };
 }
 
 function getTarget(row, options, optionName, originalValues) {
@@ -405,6 +559,7 @@ async function editProposedValue(userId, changeId, proposedValue) {
     if (!change.cell_reference || change.column_index === null) {
       throw new ReviewValidationError('This finding is informational and has no target cell to edit.', 400);
     }
+    proposedValue = getApprovalValue(change, proposedValue);
     const previousValue = parseJson(change.proposed_value_json);
     const previousStatus = change.status;
     await reviewModel.updateChange(connection, change, {
@@ -437,22 +592,20 @@ async function editProposedValue(userId, changeId, proposedValue) {
   }
 }
 
-function getApprovalValue(change) {
-  const value = parseJson(change.proposed_value_json);
-  if (value !== null && typeof value !== 'string' && typeof value !== 'number') {
-    throw new ReviewValidationError('Edit this suggestion to a single cell value before approving it.');
-  }
-  if (!change.cell_reference || change.column_index === null) {
-    throw new ReviewValidationError('This finding is informational and cannot be applied to a cell.');
-  }
-  return value;
-}
-
-async function decideChanges(userId, ids, action, workingDirectory = DEFAULT_WORKING_DIRECTORY) {
+async function decideChanges(
+  userId,
+  ids,
+  action,
+  workingDirectory = DEFAULT_WORKING_DIRECTORY,
+  proposedValueOverride
+) {
   if (action !== 'approve' && action !== 'reject') {
     throw new ReviewValidationError('Choose approve or reject.');
   }
   const changeIds = parseIdList(ids);
+  if (proposedValueOverride !== undefined && changeIds.length !== 1) {
+    throw new ReviewValidationError('An edited proposed value can only be applied to one selected change at a time.');
+  }
   const connection = await pool.getConnection();
   let transactionStarted = false;
   let tempPath = null;
@@ -466,8 +619,11 @@ async function decideChanges(userId, ids, action, workingDirectory = DEFAULT_WOR
     if (changes.length !== changeIds.length) {
       throw new ReviewValidationError('One or more selected review items are not available in your account.', 404);
     }
-    const uploadId = Number(changes[0].upload_id);
-    if (changes.some((change) => Number(change.upload_id) !== uploadId)) {
+    const uploadId = parseStoredInteger(changes[0].upload_id, 1);
+    if (uploadId === null) {
+      throw new ReviewValidationError('The selected workbook identifier is invalid. Reload the review list before continuing.');
+    }
+    if (changes.some((change) => parseStoredInteger(change.upload_id, 1) !== uploadId)) {
       throw new ReviewValidationError('Bulk actions can only include changes from one workbook.');
     }
     const lockedUpload = await reviewModel.lockUpload(connection, userId, uploadId);
@@ -477,13 +633,23 @@ async function decideChanges(userId, ids, action, workingDirectory = DEFAULT_WOR
     if (changes.some((change) => !['pending', 'requires_review'].includes(change.status))) {
       throw new ReviewValidationError('One or more changes were already reviewed. Reload the page before continuing.', 409);
     }
-    if (action === 'approve' && changes.some((change) =>
-      change.status !== 'pending' || !change.is_actionable
-    )) {
-      throw new ReviewValidationError('Edit cell suggestions first. Informational findings can be rejected but not applied.');
+    if (action === 'approve') {
+      const blockedChange = changes.find((change) =>
+        change.status !== 'pending' || !isActionable(change)
+      );
+      if (blockedChange) {
+        throw new ReviewValidationError(getNonActionableApprovalMessage(blockedChange));
+      }
     }
 
     const nowStatus = action === 'approve' ? 'approved' : 'rejected';
+    const approvalValues = new Map();
+    if (action === 'approve') {
+      for (const change of changes) {
+        const override = changeIds.length === 1 ? proposedValueOverride : undefined;
+        approvalValues.set(String(change.id), getApprovalValue(change, override));
+      }
+    }
     const auditRows = changes.map((change) => ({
       changeId: change.id,
       userId,
@@ -492,7 +658,9 @@ async function decideChanges(userId, ids, action, workingDirectory = DEFAULT_WOR
       cellReference: change.cell_reference,
       originalValue: parseJson(change.original_value_json),
       previousProposedValue: parseJson(change.proposed_value_json),
-      proposedValue: parseJson(change.proposed_value_json),
+      proposedValue: action === 'approve'
+        ? approvalValues.get(String(change.id))
+        : parseJson(change.proposed_value_json),
       previousStatus: change.status,
       newStatus: nowStatus,
       action: action === 'approve' ? 'approved' : 'rejected'
@@ -506,17 +674,33 @@ async function decideChanges(userId, ids, action, workingDirectory = DEFAULT_WOR
       const sourcePath = job
         ? finalPath
         : getPrivatePath(uploadsDirectory, lockedUpload.stored_name);
-      if (job) await fs.access(sourcePath);
-      const state = await wordService.loadWorkbook(sourcePath);
+      try {
+        await fs.access(sourcePath);
+      } catch (error) {
+        if (error.code === 'ENOENT') {
+          throw new ReviewValidationError('The saved workbook is no longer available in server storage. Re-upload it before approving changes.', 409);
+        }
+        throw error;
+      }
+      let state;
+      try {
+        state = await wordService.loadWorkbook(sourcePath);
+      } catch (error) {
+        if (error instanceof wordService.WordManipulationValidationError) {
+          throw new ReviewValidationError(`${error.message} Re-upload the workbook if its stored copy is unavailable or damaged.`);
+        }
+        throw error;
+      }
       const changesByWorksheet = new Map();
       for (const change of changes) {
-        const worksheetIndex = Number(change.worksheet_index);
+        const target = validateCellTarget(state, change);
+        const worksheetIndex = target.worksheetIndex;
         const worksheetChanges = changesByWorksheet.get(worksheetIndex) || [];
         worksheetChanges.push({
-          row: Number(change.excel_row_number),
-          column: Number(change.column_index),
+          row: target.row,
+          column: target.column,
           cellReference: change.cell_reference,
-          modifiedValue: getApprovalValue(change)
+          modifiedValue: approvalValues.get(String(change.id))
         });
         changesByWorksheet.set(worksheetIndex, worksheetChanges);
       }
@@ -551,7 +735,9 @@ async function decideChanges(userId, ids, action, workingDirectory = DEFAULT_WOR
 
     for (const change of changes) {
       await reviewModel.updateChange(connection, change, {
-        proposedValue: parseJson(change.proposed_value_json),
+        proposedValue: action === 'approve'
+          ? approvalValues.get(String(change.id))
+          : parseJson(change.proposed_value_json),
         status: nowStatus,
         isActionable: change.is_actionable,
         reviewedBy: userId,
@@ -617,5 +803,6 @@ module.exports = {
   editProposedValue,
   decideChanges,
   parseIdList,
-  parseJson
+  parseJson,
+  getApprovalValue
 };

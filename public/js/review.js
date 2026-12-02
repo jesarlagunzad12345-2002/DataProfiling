@@ -28,4 +28,15 @@
       if (message && !window.confirm(message)) event.preventDefault();
     });
   });
+
+  document.querySelectorAll('form[data-review-approve]').forEach((form) => {
+    form.addEventListener('submit', () => {
+      const changeId = form.getAttribute('data-review-approve');
+      const editForm = document.getElementById(`review-edit-${changeId}`);
+      const editInput = editForm && editForm.querySelector('[name="proposedValue"]');
+      if (!editInput) return;
+      form.querySelector('[name="proposedValue"]').value = editInput.value;
+      form.querySelector('[name="proposedValueProvided"]').value = '1';
+    });
+  });
 })();

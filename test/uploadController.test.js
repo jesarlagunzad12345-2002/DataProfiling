@@ -6,6 +6,9 @@ const ExcelJS = require('exceljs');
 const test = require('node:test');
 const { pool } = require('../config/database');
 const uploadController = require('../controllers/uploadController');
+const uploadModel = require('../models/uploadModel');
+const columnMappingModel = require('../models/columnMappingModel');
+const excelStreamService = require('../services/excelStreamService');
 const { isAllowedWorkbookType } = require('../middleware/upload');
 
 test('only accepts workbook extensions paired with their expected Excel MIME type', () => {
@@ -104,4 +107,55 @@ test('a previously saved submission redirects before it can hit the upload rate 
 
   assert.equal(redirectPath, '/uploads');
   assert.equal(resumed, true);
+});
+
+test('saving a worksheet mapping persists the selected fields and continues to profiling', async (t) => {
+  const savedMapping = {};
+  t.mock.method(uploadModel, 'getUploadForUser', async (userId, uploadId) => {
+    assert.equal(userId, 7);
+    assert.equal(uploadId, 42);
+    return {
+      id: uploadId,
+      stored_name: '11111111-1111-4111-8111-111111111111.xlsx',
+      worksheets: [{ worksheet_index: 1, columnCount: 2 }]
+    };
+  });
+  t.mock.method(excelStreamService, 'getWorksheetMappingData', async (_filePath, worksheetIndex, columnCount) => {
+    assert.equal(worksheetIndex, 1);
+    assert.equal(columnCount, 2);
+    return { headers: ['Email', 'Phone'] };
+  });
+  t.mock.method(columnMappingModel, 'saveApprovedMapping', async (mapping) => {
+    Object.assign(savedMapping, mapping);
+  });
+
+  const req = {
+    app: { locals: { mappingSchemaReady: true } },
+    params: { uploadId: '42', worksheetIndex: '1' },
+    session: { user: { id: 7 } },
+    body: {
+      mappingJson: JSON.stringify(['EMAIL', 'PHONE']),
+      confirmPartialMapping: 'on'
+    }
+  };
+  const res = {
+    redirectStatus: null,
+    redirectPath: null,
+    redirect(status, location) {
+      this.redirectStatus = status;
+      this.redirectPath = location;
+    }
+  };
+
+  await uploadController.postSaveColumnMapping(req, res, (error) => {
+    if (error) throw error;
+  });
+
+  assert.equal(savedMapping.userId, 7);
+  assert.deepEqual(savedMapping.sourceHeaders, ['Email', 'Phone']);
+  assert.deepEqual(savedMapping.mappings, ['EMAIL', 'PHONE']);
+  assert.match(savedMapping.headerSignature, /^[a-f0-9]{64}$/);
+  assert.equal(res.redirectStatus, 303);
+  assert.equal(res.redirectPath, '/profiling?source=42:1');
+  assert.match(req.session.notice, /Mapping saved/);
 });

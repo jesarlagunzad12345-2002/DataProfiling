@@ -16,6 +16,10 @@ function parseUploadId(value) {
   return Number.isSafeInteger(id) && id > 0 ? id : null;
 }
 
+function parseChangeId(value) {
+  return parseUploadId(value);
+}
+
 function displayJson(value) {
   if (value === null || value === undefined) return '—';
   return typeof value === 'string' ? value : JSON.stringify(value);
@@ -135,12 +139,12 @@ async function postSync(req, res, next) {
 
 async function postEdit(req, res, next) {
   try {
-    const changeId = Number(req.params.changeId);
-    if (!Number.isSafeInteger(changeId) || changeId < 1) return notFound(res);
+    const changeId = parseChangeId(req.params.changeId);
+    if (!changeId) return notFound(res);
     const result = await reviewService.editProposedValue(
       req.session.user.id,
       changeId,
-      req.body.proposedValue
+      req.body && req.body.proposedValue
     );
     req.session.notice = 'The proposed value was saved. It remains pending until approved.';
     return res.redirect(`/review?upload=${result.uploadId}`);
@@ -155,15 +159,21 @@ async function postEdit(req, res, next) {
 
 async function decide(req, res, next, action) {
   try {
-    const changeId = Number(req.params.changeId);
-    if (!Number.isSafeInteger(changeId) || changeId < 1) return notFound(res);
+    const changeId = parseChangeId(req.params.changeId);
+    if (!changeId) return notFound(res);
+    const body = req.body || {};
+    const proposedValueOverride = body.proposedValueProvided === '1'
+      ? body.proposedValue
+      : undefined;
     const result = await reviewService.decideChanges(
       req.session.user.id,
       [String(changeId)],
-      action
+      action,
+      undefined,
+      proposedValueOverride
     );
     req.session.notice = `${result.affectedCount} change${result.affectedCount === 1 ? '' : 's'} ${action === 'approve' ? 'approved and applied to the working copy' : 'rejected'}.`;
-    return res.redirect(`/review?upload=${result.uploadId}`);
+    return res.redirect(303, `/review?upload=${result.uploadId}`);
   } catch (error) {
     if (error instanceof reviewService.ReviewValidationError) {
       req.session.notice = error.message;
@@ -182,7 +192,7 @@ async function postBulk(req, res, next) {
       action
     );
     req.session.notice = `${result.affectedCount} selected change${result.affectedCount === 1 ? '' : 's'} ${action === 'approve' ? 'approved and applied to the working copy' : 'rejected'}.`;
-    return res.redirect(`/review?upload=${result.uploadId}`);
+    return res.redirect(303, `/review?upload=${result.uploadId}`);
   } catch (error) {
     if (error instanceof reviewService.ReviewValidationError) {
       req.session.notice = error.message;

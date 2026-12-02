@@ -45,7 +45,7 @@ async function listUploads(userId) {
     `SELECT u.id AS upload_id, u.original_name, u.uploaded_at,
             w.worksheet_index, w.worksheet_name
      FROM uploads u
-     JOIN worksheets w ON w.upload_id = u.id
+     LEFT JOIN worksheets w ON w.upload_id = u.id
      WHERE u.user_id = ?
      ORDER BY u.uploaded_at DESC, u.id DESC, w.worksheet_index`,
     [userId]
@@ -195,7 +195,7 @@ async function listChanges(userId, {
   page = 1,
   pageSize = 25
 } = {}) {
-  const clauses = ['c.user_id = ?'];
+  const clauses = ['c.user_id = ?', "c.status <> 'rejected'"];
   const values = [userId];
   if (Number.isSafeInteger(uploadId) && uploadId > 0) {
     clauses.push('c.upload_id = ?');
@@ -302,7 +302,12 @@ async function getChangeForUpdate(connection, userId, changeId) {
             excel_row_number, column_index, column_name,
             CAST(original_value AS CHAR) AS original_value_json,
             CAST(proposed_value AS CHAR) AS proposed_value_json,
-            reason, source_type, source_history_id, is_actionable, status
+            (SELECT CAST(pr.options_json AS CHAR)
+             FROM profiling_runs pr
+             WHERE pr.id = review_changes.source_run_id
+               AND pr.user_id = review_changes.user_id
+               AND pr.upload_id = review_changes.upload_id) AS source_run_options_json,
+            reason, source_type, source_key, source_history_id, is_actionable, status
      FROM review_changes
      WHERE id = ? AND user_id = ?
      LIMIT 1 FOR UPDATE`,
@@ -318,7 +323,12 @@ async function getChangesForUpdate(connection, userId, ids) {
             excel_row_number, column_index, column_name,
             CAST(original_value AS CHAR) AS original_value_json,
             CAST(proposed_value AS CHAR) AS proposed_value_json,
-            reason, source_type, source_history_id, is_actionable, status
+            (SELECT CAST(pr.options_json AS CHAR)
+             FROM profiling_runs pr
+             WHERE pr.id = review_changes.source_run_id
+               AND pr.user_id = review_changes.user_id
+               AND pr.upload_id = review_changes.upload_id) AS source_run_options_json,
+            reason, source_type, source_key, source_history_id, is_actionable, status
      FROM review_changes
      WHERE user_id = ? AND id IN (${placeholders})
      ORDER BY id
