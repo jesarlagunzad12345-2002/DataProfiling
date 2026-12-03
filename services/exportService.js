@@ -19,6 +19,7 @@ const {
   validateLegacyWorkbookSize
 } = require('./excelService');
 const storagePaths = require('../config/storagePaths');
+const fileStorageService = require('./fileStorageService');
 
 const uploadsDirectory = storagePaths.uploads;
 const workingDirectory = storagePaths.workingCopies;
@@ -534,14 +535,31 @@ async function createExportForUser(userId, body, {
       : estimateRecordsFromMetadata(config, upload)
     : filteredRecordCount;
 
-  let sourcePath = getPrivateFilePath(uploadsRoot, upload.stored_name);
+  let sourceRecord = upload;
+  let sourceDirectory = uploadsRoot;
+  let sourceName = upload.stored_name;
   if (config.exportType === 'cleaned') {
     const job = await manipulationRepository.getJobForUpload(userId, uploadId);
     if (job) {
-      sourcePath = getPrivateFilePath(workingRoot, job.working_name);
+      sourceRecord = job;
+      sourceDirectory = workingRoot;
+      sourceName = job.working_name;
     }
   }
 
+  let storedSource;
+  try {
+    storedSource = await fileStorageService.materializeStoredFile(sourceRecord, {
+      localDirectory: sourceDirectory,
+      localName: sourceName
+    });
+  } catch (error) {
+    if (error instanceof fileStorageService.StoredFileNotFoundError) {
+      throw new ExportValidationError('The source workbook is no longer available. Re-upload it before exporting.', 409);
+    }
+    throw error;
+  }
+  const sourcePath = storedSource.filePath;
   const extension = upload.file_extension === 'xls' && config.exportType === 'original'
     ? '.xls'
     : '.xlsx';
@@ -551,7 +569,11 @@ async function createExportForUser(userId, body, {
   const temporaryPath = path.join(exportsRoot, `.${crypto.randomUUID()}.tmp`);
   let installed = false;
   let registered = false;
+  let blobPathname = null;
+  let writeToBlob = false;
   try {
+    writeToBlob = sourceRecord.storage_provider === 'vercel_blob'
+      || fileStorageService.getWriteProvider() === 'vercel_blob';
     await fs.mkdir(exportsRoot, { recursive: true });
     try {
       await fs.access(sourcePath);
@@ -614,14 +636,30 @@ async function createExportForUser(userId, body, {
       await writeXlsxExport(sourcePath, temporaryPath, config, profiles);
     }
     if (standardRecordCount !== null) recordCount = standardRecordCount;
-    await fs.rename(temporaryPath, finalPath);
-    installed = true;
+    let storageMetadata = {
+      storageProvider: 'local',
+      blobPathname: null,
+      contentType: fileStorageService.contentTypeFor(storedName),
+      fileSize: (await fs.stat(temporaryPath)).size
+    };
+    if (writeToBlob) {
+      storageMetadata = await fileStorageService.uploadPrivateFile(
+        temporaryPath,
+        `exports/${storedName}`,
+        fileStorageService.contentTypeFor(storedName)
+      );
+      blobPathname = storageMetadata.blobPathname;
+    } else {
+      await fs.rename(temporaryPath, finalPath);
+      installed = true;
+    }
     const exportId = await exportRepository.createExport({
       userId,
       uploadId,
       exportType: config.exportType,
       recordFilter: config.recordFilter,
       storedName,
+      ...storageMetadata,
       filename,
       recordCount,
       completeCount: hasCompleteProfile ? profileSummary.completeCount : null,
@@ -637,6 +675,7 @@ async function createExportForUser(userId, body, {
     registered = true;
     return exportRepository.getExportForUser(userId, exportId);
   } finally {
+    await storedSource.cleanup();
     await fs.unlink(temporaryPath).catch((error) => {
       if (error.code !== 'ENOENT') console.error('Unable to remove a temporary export file:', error.message);
     });
@@ -645,25 +684,39 @@ async function createExportForUser(userId, body, {
         if (error.code !== 'ENOENT') console.error('Unable to remove an unregistered export file:', error.message);
       });
     }
+    if (blobPathname && !registered) {
+      try {
+        await fileStorageService.deletePrivateBlob(blobPathname);
+      } catch (error) {
+        console.error('Unable to remove an unregistered private export:', error.code || error.message);
+      }
+    }
   }
 }
 
 async function buildWorksheetOptions(upload) {
-  const filePath = getPrivateFilePath(uploadsDirectory, upload.stored_name);
-  const options = [];
-  for (const worksheet of upload.worksheets) {
-    const columnCount = Number(worksheet.columnCount);
-    const headers = await getWorksheetHeaders(filePath, Number(worksheet.worksheet_index), columnCount);
-    options.push({
-      worksheetIndex: Number(worksheet.worksheet_index),
-      name: worksheet.name,
-      columns: headers.map((header, index) => ({
-        index,
-        name: String(header || '').trim() || `Column ${index + 1}`
-      }))
-    });
+  const storedFile = await fileStorageService.materializeStoredFile(upload, {
+    localDirectory: uploadsDirectory,
+    localName: upload.stored_name
+  });
+  try {
+    const options = [];
+    for (const worksheet of upload.worksheets) {
+      const columnCount = Number(worksheet.columnCount);
+      const headers = await getWorksheetHeaders(storedFile.filePath, Number(worksheet.worksheet_index), columnCount);
+      options.push({
+        worksheetIndex: Number(worksheet.worksheet_index),
+        name: worksheet.name,
+        columns: headers.map((header, index) => ({
+          index,
+          name: String(header || '').trim() || `Column ${index + 1}`
+        }))
+      });
+    }
+    return options;
+  } finally {
+    await storedFile.cleanup();
   }
-  return options;
 }
 
 async function cleanupExpiredExports(options = {}) {
@@ -675,13 +728,24 @@ async function cleanupExpiredExports(options = {}) {
     const expired = await model.listExpiredExports(500);
     if (!expired.length) break;
     for (const item of expired) {
-      const filePath = getExportFilePath(item.stored_name, cleanupDirectory);
-      try {
-        await fs.unlink(filePath);
-      } catch (error) {
-        if (error.code !== 'ENOENT') {
-          console.error('Unable to remove an expired export file:', error.message);
-          continue;
+      if (item.storage_provider === 'vercel_blob' && item.blob_pathname) {
+        try {
+          await fileStorageService.deletePrivateBlob(item.blob_pathname);
+        } catch (error) {
+          if (error.name !== 'BlobNotFoundError') {
+            console.error('Unable to remove an expired private export:', error.code || error.message);
+            continue;
+          }
+        }
+      } else {
+        const filePath = getExportFilePath(item.stored_name, cleanupDirectory);
+        try {
+          await fs.unlink(filePath);
+        } catch (error) {
+          if (error.code !== 'ENOENT') {
+            console.error('Unable to remove an expired export file:', error.message);
+            continue;
+          }
         }
       }
       await model.markExportFileDeleted(item.id);

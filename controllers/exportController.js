@@ -3,6 +3,7 @@ const exportModel = require('../models/exportModel');
 const uploadModel = require('../models/uploadModel');
 const exportService = require('../services/exportService');
 const { STANDARD_FIELDS } = require('../services/columnMappingService');
+const fileStorageService = require('../services/fileStorageService');
 
 function parseId(value) {
   if (typeof value !== 'string' || !/^\d+$/.test(value)) return null;
@@ -105,6 +106,24 @@ async function getExportDownload(req, res, next) {
         message: 'This temporary export has expired. Generate it again to download a fresh copy.',
         statusCode: 410
       });
+    }
+    if (item.storage_provider === 'vercel_blob' && item.blob_pathname) {
+      try {
+        await fileStorageService.writePrivateBlobToResponse(item.blob_pathname, res, {
+          contentType: item.content_type,
+          filename: item.filename
+        });
+      } catch (error) {
+        if (error instanceof fileStorageService.StoredFileNotFoundError) {
+          return res.status(410).render('error', {
+            title: 'Export is unavailable',
+            message: 'The temporary export file is no longer available. Generate it again to download a fresh copy.',
+            statusCode: 410
+          });
+        }
+        return next(error);
+      }
+      return;
     }
     const filePath = exportService.getExportFilePath(item.stored_name);
     try {

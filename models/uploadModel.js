@@ -1,5 +1,19 @@
 const { pool } = require('../config/database');
 
+const FILE_STORAGE_COLUMNS = [
+  ['uploads', 'storage_provider'],
+  ['uploads', 'blob_pathname'],
+  ['uploads', 'content_type'],
+  ['manipulation_jobs', 'storage_provider'],
+  ['manipulation_jobs', 'blob_pathname'],
+  ['manipulation_jobs', 'content_type'],
+  ['manipulation_jobs', 'file_size'],
+  ['excel_exports', 'storage_provider'],
+  ['excel_exports', 'blob_pathname'],
+  ['excel_exports', 'content_type'],
+  ['excel_exports', 'file_size']
+];
+
 function escapeLike(value) {
   return value.replace(/[!%_]/g, '!$&');
 }
@@ -10,13 +24,28 @@ async function createUpload(connection, {
   storedName,
   extension,
   size,
+  storageProvider = 'local',
+  blobPathname = null,
+  contentType = null,
   worksheets,
   submissionToken
 }) {
   const [uploadResult] = await connection.execute(
-    `INSERT INTO uploads (user_id, original_name, stored_name, file_extension, file_size, submission_token)
-     VALUES (?, ?, ?, ?, ?, ?)`,
-    [userId, originalName, storedName, extension, size, submissionToken]
+    `INSERT INTO uploads
+       (user_id, original_name, stored_name, file_extension, file_size,
+        storage_provider, blob_pathname, content_type, submission_token)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      userId,
+      originalName,
+      storedName,
+      extension,
+      size,
+      storageProvider,
+      blobPathname,
+      contentType,
+      submissionToken
+    ]
   );
   const uploadId = uploadResult.insertId;
   for (const [worksheetIndex, worksheet] of worksheets.entries()) {
@@ -81,7 +110,8 @@ async function listUploadsForUser(userId, { page = 1, pageSize = 10, search = ''
 
 async function getUploadForUser(userId, uploadId) {
   const [uploads] = await pool.execute(
-    `SELECT id, user_id, original_name, stored_name, file_extension, file_size, uploaded_at
+    `SELECT id, user_id, original_name, stored_name, file_extension, file_size,
+            storage_provider, blob_pathname, content_type, uploaded_at
      FROM uploads WHERE id = ? AND user_id = ? LIMIT 1`,
     [uploadId, userId]
   );
@@ -93,6 +123,22 @@ async function getUploadForUser(userId, uploadId) {
     [uploadId]
   );
   return { ...uploads[0], worksheets };
+}
+
+async function getFileStorageSchemaIssues() {
+  const [rows] = await pool.execute(
+    `SELECT TABLE_NAME AS table_name, COLUMN_NAME AS column_name
+     FROM information_schema.columns
+     WHERE table_schema = DATABASE()
+       AND (TABLE_NAME, COLUMN_NAME) IN (${FILE_STORAGE_COLUMNS.map(() => '(?, ?)').join(', ')})`,
+    FILE_STORAGE_COLUMNS.flat()
+  );
+  const present = new Set(rows.map((row) =>
+    `${String(row.table_name).toLowerCase()}.${String(row.column_name).toLowerCase()}`
+  ));
+  return FILE_STORAGE_COLUMNS
+    .map(([table, column]) => `${table}.${column}`)
+    .filter((name) => !present.has(name));
 }
 
 async function getDashboardSummary(userId) {
@@ -114,5 +160,6 @@ module.exports = {
   getUploadIdempotencySchemaIssues,
   listUploadsForUser,
   getUploadForUser,
+  getFileStorageSchemaIssues,
   getDashboardSummary
 };

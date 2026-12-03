@@ -3,6 +3,7 @@ const { requireAuthentication } = require('../middleware/auth');
 const { workbookUpload, maxSizeMb } = require('../middleware/upload');
 const { verifyCsrfToken } = require('../middleware/csrf');
 const { createOperationLimiter } = require('../middleware/operationLimiter');
+const { requireFileStorageSchema } = require('../middleware/fileStorage');
 const uploadController = require('../controllers/uploadController');
 
 const router = express.Router();
@@ -12,6 +13,7 @@ router.get('/uploads', requireAuthentication, uploadController.getUploads);
 router.post(
   '/uploads',
   requireAuthentication,
+  requireFileStorageSchema,
   (req, res, next) => {
     if (req.app.locals.uploadIdempotencyReady === false) {
       return uploadController.getUploads(req, res, {
@@ -42,10 +44,11 @@ router.post(
 router.post(
   '/uploads/:uploadId/worksheets/:worksheetIndex/mapping',
   requireAuthentication,
+  requireFileStorageSchema,
   createOperationLimiter(20),
   verifyCsrfToken,
   uploadController.postSaveColumnMapping
 );
-router.get('/uploads/:uploadId/worksheets/:worksheetIndex', requireAuthentication, uploadController.getUploadPreview);
+router.get('/uploads/:uploadId/worksheets/:worksheetIndex', requireAuthentication, requireFileStorageSchema, uploadController.getUploadPreview);
 
 module.exports = router;

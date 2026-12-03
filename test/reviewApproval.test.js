@@ -10,6 +10,7 @@ const reviewController = require('../controllers/reviewController');
 const { pool } = require('../config/database');
 const reviewModel = require('../models/reviewModel');
 const manipulationModel = require('../models/manipulationModel');
+const fileStorageService = require('../services/fileStorageService');
 
 function makeChange({
   id,
@@ -200,6 +201,72 @@ test('approves multiple finding types, updates the correct cells, and audits can
   assert.equal(state.audits.length, 2);
 });
 
+test('persists bulk approvals to private Blob and advances the working-copy pathname', async (t) => {
+  const phone = makeChange({
+    id: 41,
+    column: 1,
+    columnName: 'Phone',
+    cellReference: 'B2',
+    sourceKey: 'profile:21:44:phone',
+    proposedValue: '+14155550100'
+  });
+  const country = makeChange({
+    id: 42,
+    column: 2,
+    columnName: 'Country',
+    cellReference: 'C2',
+    sourceKey: 'profile:21:44:country',
+    proposedValue: 'United States of America'
+  });
+  const state = await prepareApprovalEnvironment(t, [phone, country]);
+  const oldPathname = 'working-copies/old-revision.xlsx';
+  let newPathname;
+  const deletedPathnames = [];
+  const savedStorage = [];
+  state.job.storage_provider = 'vercel_blob';
+  state.job.blob_pathname = oldPathname;
+
+  t.mock.method(manipulationModel, 'updateJobStorage', async (_connection, jobId, metadata) => {
+    assert.equal(jobId, state.job.id);
+    Object.assign(state.job, {
+      storage_provider: metadata.storageProvider,
+      blob_pathname: metadata.blobPathname,
+      content_type: metadata.contentType,
+      file_size: metadata.fileSize
+    });
+    savedStorage.push(metadata);
+  });
+  t.mock.method(fileStorageService, 'materializeStoredFile', async (record) => {
+    assert.equal(record.blob_pathname, oldPathname);
+    return { filePath: state.workingPath, async cleanup() {} };
+  });
+  t.mock.method(fileStorageService, 'uploadPrivateFile', async (filePath, pathname, contentType) => {
+    assert.match(pathname, /^working-copies\/[0-9a-f-]{36}\.xlsx$/i);
+    newPathname = pathname;
+    await fs.copyFile(filePath, state.workingPath);
+    return {
+      storageProvider: 'vercel_blob',
+      blobPathname: pathname,
+      contentType,
+      fileSize: (await fs.stat(filePath)).size
+    };
+  });
+  t.mock.method(fileStorageService, 'deletePrivateBlob', async (pathname) => {
+    deletedPathnames.push(pathname);
+  });
+
+  const result = await reviewService.decideChanges(3, ['41', '42'], 'approve', state.directory);
+
+  assert.equal(result.affectedCount, 2);
+  assert.equal(state.job.blob_pathname, newPathname);
+  assert.equal(state.job.revision, 1);
+  assert.deepEqual(deletedPathnames, [oldPathname]);
+  assert.equal(savedStorage.length, 1);
+  assert.equal(await readWorkbookCell(state.workingPath, 'B2'), '+14155550100');
+  assert.equal(await readWorkbookCell(state.workingPath, 'C2'), 'United States of America');
+  assert.equal(state.audits.length, 2);
+});
+
 test('uses an edited value submitted with approval and rejects invalid cell coordinates', async (t) => {
   const phone = makeChange({
     id: 14,
@@ -311,7 +378,7 @@ test('reports when the saved working workbook is no longer available', async (t)
 
   await assert.rejects(
     reviewService.decideChanges(3, ['17'], 'approve', state.directory),
-    (error) => error instanceof reviewService.ReviewValidationError
+    (error) => error.name === 'StoredFileNotFoundError'
       && error.status === 409
       && /no longer available/.test(error.message)
   );

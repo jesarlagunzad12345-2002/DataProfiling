@@ -1,6 +1,7 @@
 const express = require('express');
 const { requireAuthentication } = require('../middleware/auth');
 const { createOperationLimiter } = require('../middleware/operationLimiter');
+const { requireFileStorageSchema } = require('../middleware/fileStorage');
 const exportController = require('../controllers/exportController');
 
 const router = express.Router();
@@ -17,9 +18,9 @@ function requireExportSchema(req, res, next) {
   next();
 }
 
-router.get('/exports', requireAuthentication, requireExportSchema, exportController.getExports);
-router.post('/exports', requireAuthentication, exportLimiter, requireExportSchema, exportController.postExport);
-router.get('/exports/:exportId', requireAuthentication, requireExportSchema, exportController.getExportDetails);
-router.get('/exports/:exportId/download', requireAuthentication, requireExportSchema, exportController.getExportDownload);
+router.get('/exports', requireAuthentication, requireFileStorageSchema, requireExportSchema, exportController.getExports);
+router.post('/exports', requireAuthentication, requireFileStorageSchema, exportLimiter, requireExportSchema, exportController.postExport);
+router.get('/exports/:exportId', requireAuthentication, requireFileStorageSchema, requireExportSchema, exportController.getExportDetails);
+router.get('/exports/:exportId/download', requireAuthentication, requireFileStorageSchema, requireExportSchema, exportController.getExportDownload);
 
 module.exports = router;

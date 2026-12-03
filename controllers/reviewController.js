@@ -53,9 +53,12 @@ async function getDashboard(req, res, next) {
       }
     }
     const uploads = [...uploadsById.values()];
-    const requestedUploadId = req.query.upload ? parseUploadId(req.query.upload) : null;
-    if (req.query.upload && (!requestedUploadId || !uploadsById.has(requestedUploadId))) {
-      return notFound(res);
+    const hasUploadQuery = typeof req.query.upload === 'string' && req.query.upload.length > 0;
+    const requestedUploadId = hasUploadQuery ? parseUploadId(req.query.upload) : null;
+    if (hasUploadQuery && !requestedUploadId) return notFound(res);
+    if (requestedUploadId) {
+      const requestedUpload = await uploadModel.getUploadForUser(userId, requestedUploadId);
+      if (!requestedUpload) return notFound(res);
     }
     const uploadId = requestedUploadId;
     const status = reviewModel.REVIEW_STATUSES.has(req.query.status) ? req.query.status : '';

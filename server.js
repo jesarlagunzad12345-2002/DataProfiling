@@ -2,6 +2,7 @@ require('dotenv').config();
 const fs = require('node:fs/promises');
 const { verifyDatabaseConnection } = require('./config/database');
 const storagePaths = require('./config/storagePaths');
+const fileStorageService = require('./services/fileStorageService');
 
 async function initializeApp() {
   const sessionSecret = process.env.SESSION_SECRET;
@@ -47,6 +48,8 @@ async function initializeApp() {
   const mappingSchemaIssues = await columnMappingModel.getMappingSchemaIssues();
   const standardExportSchemaIssues = await exportModel.getStandardExportSchemaIssues();
   const uploadIdempotencySchemaIssues = await uploadModel.getUploadIdempotencySchemaIssues();
+  const fileStorageSchemaIssues = await uploadModel.getFileStorageSchemaIssues();
+  const fileStorageConfigurationError = fileStorageService.getConfigurationError();
   const profilingSchemaReady = missingProfilingTables.length === 0;
   const manipulationSchemaReady = missingManipulationTables.length === 0;
   const reviewSchemaReady = reviewSchemaIssues.length === 0;
@@ -56,10 +59,19 @@ async function initializeApp() {
     && mappingSchemaReady
     && standardExportSchemaIssues.length === 0;
   const uploadIdempotencyReady = uploadIdempotencySchemaIssues.length === 0;
+  const fileStorageSchemaReady = fileStorageSchemaIssues.length === 0;
   if (!uploadIdempotencyReady) {
     console.warn(
       `Excel uploads are disabled until database/upload-submission-idempotency.sql is applied. Missing columns or indexes: ${uploadIdempotencySchemaIssues.join(', ')}`
     );
+  }
+  if (!fileStorageSchemaReady) {
+    console.warn(
+      `Workbook file storage is disabled until database/vercel-blob-private-storage.sql is applied. Missing columns: ${fileStorageSchemaIssues.join(', ')}`
+    );
+  }
+  if (fileStorageConfigurationError) {
+    console.warn(`Private workbook storage is unavailable: ${fileStorageConfigurationError}`);
   }
   if (profilingSchemaReady) {
     await profilingModel.markInterruptedRuns();
@@ -110,6 +122,8 @@ async function initializeApp() {
   app.locals.mappingSchemaReady = mappingSchemaReady;
   app.locals.standardExportReady = standardExportReady;
   app.locals.uploadIdempotencyReady = uploadIdempotencyReady;
+  app.locals.fileStorageSchemaReady = fileStorageSchemaReady;
+  app.locals.fileStorageConfigurationError = fileStorageConfigurationError;
   try {
     await app.locals.sessionStoreReady;
   } catch (error) {

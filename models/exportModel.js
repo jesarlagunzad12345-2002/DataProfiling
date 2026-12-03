@@ -29,6 +29,10 @@ async function getExportSchemaIssues() {
     'export_type',
     'record_filter',
     'stored_name',
+    'storage_provider',
+    'blob_pathname',
+    'content_type',
+    'file_size',
     'filename',
     'record_count',
     'complete_count',
@@ -134,6 +138,10 @@ async function createExport({
   exportType,
   recordFilter,
   storedName,
+  storageProvider = 'local',
+  blobPathname = null,
+  contentType = null,
+  fileSize = null,
   filename,
   recordCount,
   completeCount,
@@ -146,16 +154,21 @@ async function createExport({
 }) {
   const [result] = await pool.execute(
     `INSERT INTO excel_exports
-       (user_id, upload_id, export_type, record_filter, stored_name, filename, record_count,
+       (user_id, upload_id, export_type, record_filter, stored_name,
+        storage_provider, blob_pathname, content_type, file_size, filename, record_count,
         complete_count, incomplete_count, approved_change_count, rejected_change_count,
         worksheet_count, column_count, expires_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       userId,
       uploadId,
       exportType,
       recordFilter,
       storedName,
+      storageProvider,
+      blobPathname,
+      contentType,
+      fileSize,
       filename,
       recordCount,
       completeCount,
@@ -172,7 +185,9 @@ async function createExport({
 
 async function getExportForUser(userId, exportId) {
   const [rows] = await pool.execute(
-    `SELECT e.id, e.user_id, e.upload_id, e.export_type, e.record_filter, e.stored_name, e.filename,
+    `SELECT e.id, e.user_id, e.upload_id, e.export_type, e.record_filter,
+            e.stored_name, e.storage_provider, e.blob_pathname, e.content_type,
+            e.file_size, e.filename,
             e.record_count, e.complete_count, e.incomplete_count,
             e.approved_change_count, e.rejected_change_count, e.worksheet_count,
             e.column_count, e.created_at, e.expires_at, e.file_deleted_at, u.original_name
@@ -203,7 +218,7 @@ async function listRecentExports(userId, limit = 20) {
 
 async function listExpiredExports(limit = 500) {
   const [rows] = await pool.execute(
-    `SELECT id, stored_name
+    `SELECT id, stored_name, storage_provider, blob_pathname
      FROM excel_exports
      WHERE expires_at <= CURRENT_TIMESTAMP AND file_deleted_at IS NULL
      ORDER BY expires_at
@@ -217,7 +232,8 @@ async function listStoredExportNames() {
   const [rows] = await pool.execute(
     `SELECT stored_name
      FROM excel_exports
-     WHERE expires_at > CURRENT_TIMESTAMP AND file_deleted_at IS NULL`
+     WHERE storage_provider = 'local'
+       AND expires_at > CURRENT_TIMESTAMP AND file_deleted_at IS NULL`
   );
   return rows.map((row) => row.stored_name);
 }

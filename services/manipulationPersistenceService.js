@@ -1,10 +1,12 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const os = require('node:os');
 const { pool } = require('../config/database');
 const manipulationModel = require('../models/manipulationModel');
 const reviewModel = require('../models/reviewModel');
 const wordService = require('./wordManipulationService');
+const fileStorageService = require('./fileStorageService');
 const { WordManipulationValidationError } = wordService;
 
 class StaleManipulationPreviewError extends Error {
@@ -102,6 +104,7 @@ async function stageOperation({
   uploadId,
   worksheetIndex,
   originalFilePath,
+  storageRecord,
   fileExtension,
   workingDirectory,
   expectedRevision,
@@ -113,6 +116,9 @@ async function stageOperation({
   const connection = await pool.getConnection();
   let transactionStarted = false;
   let tempPath = null;
+  let operationDirectory = workingDirectory;
+  let newBlobPath = null;
+  let previousBlobPath = null;
   const fileState = { installed: false, originalMoved: false };
   let committed = false;
 
@@ -126,6 +132,12 @@ async function stageOperation({
 
     let job = await manipulationModel.getJobForUpdate(connection, userId, uploadId);
     const hadJob = Boolean(job);
+    const storageProvider = (job || storageRecord || {}).storage_provider || 'local';
+    const isBlobStorage = storageProvider === 'vercel_blob';
+    if (isBlobStorage) {
+      operationDirectory = await fs.mkdtemp(path.join(os.tmpdir(), 'clearsheet-working-'));
+    }
+    previousBlobPath = job && job.blob_pathname;
     const currentRevision = getCurrentRevision(job);
     if (currentRevision !== expectedRevision) {
       throw new StaleManipulationPreviewError('This workbook changed after the preview. Reload it and preview your operation again.');
@@ -133,9 +145,9 @@ async function stageOperation({
 
     const extension = fileExtension === 'xls' ? '.xls' : '.xlsx';
     const workingName = job ? job.working_name : `${crypto.randomUUID()}${extension}`;
-    const finalPath = getWorkingPath(workingDirectory, workingName);
-    const sourcePath = job ? finalPath : originalFilePath;
-    if (job) await fs.access(sourcePath);
+    const finalPath = getWorkingPath(operationDirectory, workingName);
+    const sourcePath = originalFilePath;
+    await fs.access(sourcePath);
 
     const result = await wordService.inspectSelection(
       sourcePath,
@@ -148,13 +160,46 @@ async function stageOperation({
       throw new WordManipulationValidationError('The selected cells have no changes to submit for review.');
     }
 
+    if (!hadJob) {
+      tempPath = path.join(operationDirectory, `.${crypto.randomUUID()}${extension}`);
+      await fs.copyFile(originalFilePath, tempPath);
+      const backupPath = path.join(operationDirectory, `.${crypto.randomUUID()}.bak`);
+      await installWorkingCopy(tempPath, finalPath, backupPath, fileState);
+      tempPath = null;
+    } else {
+      tempPath = path.join(operationDirectory, `.${crypto.randomUUID()}${extension}`);
+      await fs.copyFile(sourcePath, tempPath);
+      const backupPath = path.join(operationDirectory, `.${crypto.randomUUID()}.bak`);
+      await installWorkingCopy(tempPath, finalPath, backupPath, fileState);
+      tempPath = null;
+    }
+
+    let storageMetadata = {
+      storageProvider: 'local',
+      blobPathname: null,
+      contentType: fileStorageService.contentTypeFor(workingName),
+      fileSize: (await fs.stat(finalPath)).size
+    };
+    if (isBlobStorage) {
+      const blobName = `${crypto.randomUUID()}${extension}`;
+      storageMetadata = await fileStorageService.uploadPrivateFile(
+        finalPath,
+        `working-copies/${blobName}`,
+        fileStorageService.contentTypeFor(workingName)
+      );
+      newBlobPath = storageMetadata.blobPathname;
+    }
+
     if (!job) {
       const jobId = await manipulationModel.createJob(connection, {
         userId,
         uploadId,
-        workingName
+        workingName,
+        ...storageMetadata
       });
       job = { id: jobId, revision: 0 };
+    } else if (isBlobStorage) {
+      await manipulationModel.updateJobStorage(connection, job.id, storageMetadata);
     }
 
     const nextRevision = currentRevision + 1;
@@ -181,20 +226,19 @@ async function stageOperation({
     }));
     await manipulationModel.updateJobRevision(connection, job.id, nextRevision);
 
-    if (!hadJob) {
-      tempPath = path.join(workingDirectory, `.${crypto.randomUUID()}${extension}`);
-      await fs.copyFile(originalFilePath, tempPath);
-      const backupPath = path.join(workingDirectory, `.${crypto.randomUUID()}.bak`);
-      await installWorkingCopy(tempPath, finalPath, backupPath, fileState);
-      tempPath = null;
-    }
-
     await connection.commit();
     committed = true;
     if (fileState.originalMoved) {
       await fs.unlink(fileState.backupPath).catch((error) => {
         console.error('Unable to remove the previous staged workbook backup:', error.message);
       });
+    }
+    if (previousBlobPath && previousBlobPath !== newBlobPath) {
+      try {
+        await fileStorageService.deletePrivateBlob(previousBlobPath);
+      } catch (error) {
+        console.error('Unable to remove the previous private working copy:', error.code || error.message);
+      }
     }
     return {
       jobId: job.id,
@@ -208,6 +252,13 @@ async function stageOperation({
         await connection.rollback();
       } catch (rollbackError) {
         console.error('Word manipulation review transaction rollback failed:', rollbackError.code || rollbackError.message);
+      }
+      if (newBlobPath && !committed) {
+        try {
+          await fileStorageService.deletePrivateBlob(newBlobPath);
+        } catch (cleanupError) {
+          console.error('Unable to remove an unregistered private working copy:', cleanupError.code || cleanupError.message);
+        }
       }
     }
     if (!committed && (fileState.installed || fileState.originalMoved)) {
@@ -224,6 +275,9 @@ async function stageOperation({
         if (error.code !== 'ENOENT') console.error('Unable to remove a temporary staged workbook:', error.message);
       });
     }
+    if (operationDirectory !== workingDirectory) {
+      await fs.rm(operationDirectory, { recursive: true, force: true });
+    }
     connection.release();
   }
 }
@@ -231,7 +285,7 @@ async function stageOperation({
 async function undoLatestOperation({
   userId,
   uploadId,
-  originalFilePath,
+  workingCopyFilePath,
   fileExtension,
   workingDirectory,
   expectedRevision
@@ -239,6 +293,9 @@ async function undoLatestOperation({
   const connection = await pool.getConnection();
   let transactionStarted = false;
   let tempPath = null;
+  let operationDirectory = workingDirectory;
+  let newBlobPath = null;
+  let previousBlobPath = null;
   let fileState = { installed: false, originalMoved: false };
   let committed = false;
 
@@ -254,6 +311,11 @@ async function undoLatestOperation({
     if (!job) {
       throw new WordManipulationValidationError('There are no applied operations to undo.');
     }
+    const isBlobStorage = job.storage_provider === 'vercel_blob';
+    if (isBlobStorage) {
+      operationDirectory = await fs.mkdtemp(path.join(os.tmpdir(), 'clearsheet-undo-'));
+    }
+    previousBlobPath = job.blob_pathname;
     const currentRevision = getCurrentRevision(job);
     if (currentRevision !== expectedRevision) {
       throw new StaleManipulationPreviewError('This workbook changed after the page was loaded. Reload history before undoing.');
@@ -263,7 +325,7 @@ async function undoLatestOperation({
       throw new WordManipulationValidationError('There are no applied operations to undo.');
     }
     const changes = await manipulationModel.getHistoryChangesForUpdate(connection, history.id);
-    const filePath = getWorkingPath(workingDirectory, job.working_name);
+    const filePath = workingCopyFilePath || getWorkingPath(workingDirectory, job.working_name);
     await fs.access(filePath);
     const state = await wordService.loadWorkbook(filePath);
     const restoredChanges = changes.map((change) => {
@@ -291,7 +353,7 @@ async function undoLatestOperation({
 
     wordService.setCellValues(state, history.worksheet_index, restoredChanges);
     const extension = fileExtension === 'xls' ? '.xls' : '.xlsx';
-    tempPath = path.join(workingDirectory, `.${crypto.randomUUID()}${extension}`);
+    tempPath = path.join(operationDirectory, `.${crypto.randomUUID()}${extension}`);
     await wordService.writeWorkbook(state, tempPath);
 
     const nextRevision = currentRevision + 1;
@@ -314,15 +376,34 @@ async function undoLatestOperation({
     await manipulationModel.insertCellChanges(connection, historyId, restoredChanges);
     await manipulationModel.updateJobRevision(connection, job.id, nextRevision);
 
-    const backupPath = path.join(workingDirectory, `.${crypto.randomUUID()}.bak`);
-    await installWorkingCopy(tempPath, filePath, backupPath, fileState);
+    const finalPath = isBlobStorage
+      ? getWorkingPath(operationDirectory, job.working_name)
+      : filePath;
+    const backupPath = path.join(operationDirectory, `.${crypto.randomUUID()}.bak`);
+    await installWorkingCopy(tempPath, finalPath, backupPath, fileState);
     tempPath = null;
+    if (isBlobStorage) {
+      const storageMetadata = await fileStorageService.uploadPrivateFile(
+        finalPath,
+        `working-copies/${crypto.randomUUID()}${extension}`,
+        fileStorageService.contentTypeFor(job.working_name)
+      );
+      newBlobPath = storageMetadata.blobPathname;
+      await manipulationModel.updateJobStorage(connection, job.id, storageMetadata);
+    }
     await connection.commit();
     committed = true;
     if (fileState.originalMoved) {
       await fs.unlink(fileState.backupPath).catch((error) => {
         console.error('Unable to remove the previous working-copy backup:', error.message);
       });
+    }
+    if (previousBlobPath && previousBlobPath !== newBlobPath) {
+      try {
+        await fileStorageService.deletePrivateBlob(previousBlobPath);
+      } catch (error) {
+        console.error('Unable to remove the previous private working copy after undo:', error.code || error.message);
+      }
     }
     return {
       historyId,
@@ -338,6 +419,13 @@ async function undoLatestOperation({
       } catch (rollbackError) {
         console.error('Word manipulation undo transaction rollback failed:', rollbackError.code || rollbackError.message);
       }
+      if (newBlobPath && !committed) {
+        try {
+          await fileStorageService.deletePrivateBlob(newBlobPath);
+        } catch (cleanupError) {
+          console.error('Unable to remove an unregistered private working copy after undo:', cleanupError.code || cleanupError.message);
+        }
+      }
     }
     if (!committed && (fileState.installed || fileState.originalMoved)) {
       try {
@@ -352,6 +440,9 @@ async function undoLatestOperation({
       await fs.unlink(tempPath).catch((error) => {
         if (error.code !== 'ENOENT') console.error('Unable to remove temporary undo workbook:', error.message);
       });
+    }
+    if (operationDirectory !== workingDirectory) {
+      await fs.rm(operationDirectory, { recursive: true, force: true });
     }
     connection.release();
   }

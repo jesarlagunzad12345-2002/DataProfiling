@@ -1,4 +1,3 @@
-const path = require('node:path');
 const profilingModel = require('../models/profilingModel');
 const uploadModel = require('../models/uploadModel');
 const columnMappingModel = require('../models/columnMappingModel');
@@ -7,8 +6,7 @@ const { getCountryOptions } = require('../services/countryService');
 const { enqueueProfilingRun } = require('../services/profilingQueue');
 const { getSavedMapping, buildMappingReview } = require('../services/columnMappingService');
 const storagePaths = require('../config/storagePaths');
-
-const uploadsDirectory = storagePaths.uploads;
+const fileStorageService = require('../services/fileStorageService');
 const RECORD_PAGE_SIZE = 20;
 const COLUMN_PAGE_SIZE = 25;
 const issueFilters = new Set(['all', 'incomplete', 'phone', 'duplicates', 'address', 'country', 'anomalies']);
@@ -83,14 +81,19 @@ async function loadSetupData(userId, sourceValue) {
     };
   }
 
-  const filePath = path.resolve(uploadsDirectory, upload.stored_name);
-  if (!filePath.startsWith(`${uploadsDirectory}${path.sep}`)) {
-    throw new Error('Stored upload path is invalid.');
+  const storedFile = await fileStorageService.materializeStoredFile(upload, {
+    localDirectory: storagePaths.uploads,
+    localName: upload.stored_name
+  });
+  let headers;
+  try {
+    headers = await getWorksheetHeaders(storedFile.filePath, source.worksheetIndex, worksheet.columnCount);
+  } finally {
+    await storedFile.cleanup();
   }
-  const headers = await getWorksheetHeaders(filePath, source.worksheetIndex, worksheet.columnCount);
   return {
     sources,
-    selectedSource: { upload, worksheet, key: source.key, filePath },
+    selectedSource: { upload, worksheet, key: source.key },
     headers,
     sourceError: null
   };
@@ -226,7 +229,7 @@ async function postProfiling(req, res, next) {
 
     const queued = enqueueProfilingRun({
       runId,
-      filePath: setup.selectedSource.filePath,
+      upload: setup.selectedSource.upload,
       worksheetIndex: setup.selectedSource.worksheet.worksheet_index,
       columnCount,
       options

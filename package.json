@@ -17,6 +17,7 @@
   },
   "dependencies": {
     "@e965/xlsx": "^0.20.3",
+    "@vercel/blob": "^2.9.0",
     "bcryptjs": "^3.0.3",
     "chart.js": "^4.6.1",
     "dotenv": "^17.2.3",
@@ -35,6 +36,9 @@
     "unzipper": "^0.10.14"
   },
   "overrides": {
+    "@vercel/oidc": {
+      "@vercel/cli-config": "0.4.0"
+    },
     "mysql2": "^3.24.6",
     "uuid": "^11.1.1"
   }

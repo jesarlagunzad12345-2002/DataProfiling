@@ -6,6 +6,9 @@ const crypto = require('node:crypto');
 const test = require('node:test');
 const ExcelJS = require('exceljs');
 const legacyXlsx = require('@e965/xlsx');
+const fileStorageService = require('../services/fileStorageService');
+const exportController = require('../controllers/exportController');
+const exportModel = require('../models/exportModel');
 const {
   normalizeExportOptions,
   createFilename,
@@ -327,6 +330,7 @@ test('creates original, complete, incomplete, and approved-only exports with sum
             expires_at: record.expiresAt,
             original_name: upload.original_name
           });
+
           return id;
         },
         async getExportForUser(_userId, id) { return savedExports.get(id); }
@@ -421,6 +425,112 @@ test('creates original, complete, incomplete, and approved-only exports with sum
   } finally {
     await fs.rm(directory, { recursive: true, force: true });
   }
+});
+
+test('creates a private Blob export and persists its storage metadata', async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'clearsheet-private-export-test-'));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const sourcePath = path.join(directory, 'source.xlsx');
+  const blobPath = path.join(directory, 'private-export.xlsx');
+  const workbook = new ExcelJS.Workbook();
+  workbook.addWorksheet('Customers').addRow(['Company']);
+  await workbook.xlsx.writeFile(sourcePath);
+  const upload = {
+    id: 8,
+    original_name: 'Quarterly report.xlsx',
+    stored_name: 'source.xlsx',
+    file_extension: 'xlsx',
+    storage_provider: 'vercel_blob',
+    blob_pathname: 'uploads/source.xlsx',
+    worksheets: [{ worksheet_index: 0, name: 'Customers', rowCount: 1, columnCount: 1 }]
+  };
+  let createdRecord;
+  const savedExport = { id: 91, filename: 'Quarterly-report-original.xlsx' };
+  const repositories = {
+    upload: {
+      async getUploadForUser(userId, uploadId) {
+        assert.equal(userId, 3);
+        assert.equal(uploadId, 8);
+        return upload;
+      }
+    },
+    export: {
+      async getDecisionCounts() { return { approved: 0, rejected: 0 }; },
+      async createExport(record) {
+        createdRecord = record;
+        return savedExport.id;
+      },
+      async getExportForUser(userId, exportId) {
+        assert.equal(userId, 3);
+        assert.equal(exportId, savedExport.id);
+        return savedExport;
+      }
+    }
+  };
+  t.mock.method(fileStorageService, 'materializeStoredFile', async (record) => {
+    assert.equal(record.blob_pathname, upload.blob_pathname);
+    return { filePath: sourcePath, async cleanup() {} };
+  });
+  t.mock.method(fileStorageService, 'getWriteProvider', () => 'vercel_blob');
+  t.mock.method(fileStorageService, 'uploadPrivateFile', async (filePath, pathname, contentType) => {
+    await fs.copyFile(filePath, blobPath);
+    return {
+      storageProvider: 'vercel_blob',
+      blobPathname: pathname,
+      contentType,
+      fileSize: (await fs.stat(filePath)).size
+    };
+  });
+
+  const result = await createExportForUser(3, { uploadId: '8', exportType: 'original' }, {
+    profilingReady: false,
+    repositories,
+    directories: { uploads: directory, working: directory, exports: path.join(directory, 'exports') }
+  });
+
+  assert.equal(result, savedExport);
+  assert.equal(createdRecord.storageProvider, 'vercel_blob');
+  assert.match(createdRecord.blobPathname, /^exports\/[0-9a-f-]{36}\.xlsx$/i);
+  assert.equal(createdRecord.fileSize, (await fs.stat(blobPath)).size);
+  assert.deepEqual(await fs.readFile(sourcePath), await fs.readFile(blobPath));
+});
+
+test('streams private Blob exports through the authenticated download controller', async (t) => {
+  const pathname = 'exports/account/export.xlsx';
+  const item = {
+    storage_provider: 'vercel_blob',
+    blob_pathname: pathname,
+    content_type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    filename: 'Quarterly-report-original.xlsx',
+    expires_at: new Date(Date.now() + 60_000),
+    file_deleted_at: null
+  };
+  let fetchedExportId;
+  let streamed;
+  t.mock.method(exportModel, 'getExportForUser', async (userId, exportId) => {
+    assert.equal(userId, 3);
+    fetchedExportId = exportId;
+    return item;
+  });
+  t.mock.method(fileStorageService, 'writePrivateBlobToResponse', async (blobPathname, res, options) => {
+    streamed = { blobPathname, res, options };
+  });
+  const res = {};
+
+  await exportController.getExportDownload({
+    params: { exportId: '91' },
+    session: { user: { id: 3 } }
+  }, res, (error) => {
+    if (error) throw error;
+  });
+
+  assert.equal(fetchedExportId, 91);
+  assert.equal(streamed.blobPathname, pathname);
+  assert.equal(streamed.res, res);
+  assert.deepEqual(streamed.options, {
+    contentType: item.content_type,
+    filename: item.filename
+  });
 });
 
 test('expires export files while retaining summary history and active downloads', async () => {

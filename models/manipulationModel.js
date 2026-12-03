@@ -32,7 +32,8 @@ async function listSources(userId) {
 
 async function getJobForUpload(userId, uploadId) {
   const [rows] = await pool.execute(
-    `SELECT id, user_id, upload_id, working_name, revision, created_at, updated_at
+    `SELECT id, user_id, upload_id, working_name, storage_provider,
+            blob_pathname, content_type, file_size, revision, created_at, updated_at
      FROM manipulation_jobs
      WHERE user_id = ? AND upload_id = ?
      LIMIT 1`,
@@ -51,7 +52,8 @@ async function lockUpload(connection, userId, uploadId) {
 
 async function getJobForUpdate(connection, userId, uploadId) {
   const [rows] = await connection.execute(
-    `SELECT id, user_id, upload_id, working_name, revision
+    `SELECT id, user_id, upload_id, working_name, storage_provider,
+            blob_pathname, content_type, file_size, revision
      FROM manipulation_jobs
      WHERE user_id = ? AND upload_id = ?
      LIMIT 1 FOR UPDATE`,
@@ -60,13 +62,36 @@ async function getJobForUpdate(connection, userId, uploadId) {
   return rows[0] || null;
 }
 
-async function createJob(connection, { userId, uploadId, workingName }) {
+async function createJob(connection, {
+  userId,
+  uploadId,
+  workingName,
+  storageProvider = 'local',
+  blobPathname = null,
+  contentType = null,
+  fileSize = null
+}) {
   const [result] = await connection.execute(
-    `INSERT INTO manipulation_jobs (user_id, upload_id, working_name)
-     VALUES (?, ?, ?)`,
-    [userId, uploadId, workingName]
+    `INSERT INTO manipulation_jobs
+       (user_id, upload_id, working_name, storage_provider, blob_pathname, content_type, file_size)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    [userId, uploadId, workingName, storageProvider, blobPathname, contentType, fileSize]
   );
   return result.insertId;
+}
+
+async function updateJobStorage(connection, jobId, {
+  storageProvider,
+  blobPathname,
+  contentType,
+  fileSize
+}) {
+  await connection.execute(
+    `UPDATE manipulation_jobs
+     SET storage_provider = ?, blob_pathname = ?, content_type = ?, file_size = ?
+     WHERE id = ?`,
+    [storageProvider, blobPathname, contentType, fileSize, jobId]
+  );
 }
 
 async function createHistory(connection, {
@@ -287,6 +312,7 @@ module.exports = {
   lockUpload,
   getJobForUpdate,
   createJob,
+  updateJobStorage,
   createHistory,
   insertCellChanges,
   updateJobRevision,

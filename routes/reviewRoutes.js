@@ -1,6 +1,7 @@
 const express = require('express');
 const { requireAuthentication } = require('../middleware/auth');
 const { createOperationLimiter } = require('../middleware/operationLimiter');
+const { requireFileStorageSchema } = require('../middleware/fileStorage');
 const reviewController = require('../controllers/reviewController');
 
 const router = express.Router();
@@ -17,11 +18,11 @@ function requireReviewSchema(req, res, next) {
   next();
 }
 
-router.get('/review', requireAuthentication, requireReviewSchema, reviewController.getDashboard);
-router.post('/review/sync/:uploadId', requireAuthentication, reviewMutationLimiter, requireReviewSchema, reviewController.postSync);
-router.post('/review/bulk', requireAuthentication, reviewMutationLimiter, requireReviewSchema, reviewController.postBulk);
-router.post('/review/:changeId/edit', requireAuthentication, reviewMutationLimiter, requireReviewSchema, reviewController.postEdit);
-router.post('/review/:changeId/approve', requireAuthentication, reviewMutationLimiter, requireReviewSchema, reviewController.postApprove);
-router.post('/review/:changeId/reject', requireAuthentication, reviewMutationLimiter, requireReviewSchema, reviewController.postReject);
+router.get('/review', requireAuthentication, requireFileStorageSchema, requireReviewSchema, reviewController.getDashboard);
+router.post('/review/sync/:uploadId', requireAuthentication, reviewMutationLimiter, requireFileStorageSchema, requireReviewSchema, reviewController.postSync);
+router.post('/review/bulk', requireAuthentication, requireFileStorageSchema, reviewMutationLimiter, requireReviewSchema, reviewController.postBulk);
+router.post('/review/:changeId/edit', requireAuthentication, requireFileStorageSchema, reviewMutationLimiter, requireReviewSchema, reviewController.postEdit);
+router.post('/review/:changeId/approve', requireAuthentication, requireFileStorageSchema, reviewMutationLimiter, requireReviewSchema, reviewController.postApprove);
+router.post('/review/:changeId/reject', requireAuthentication, requireFileStorageSchema, requireReviewSchema, reviewMutationLimiter, reviewController.postReject);
 
 module.exports = router;

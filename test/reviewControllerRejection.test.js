@@ -3,6 +3,7 @@ const test = require('node:test');
 const reviewController = require('../controllers/reviewController');
 const reviewModel = require('../models/reviewModel');
 const reviewService = require('../services/reviewService');
+const uploadModel = require('../models/uploadModel');
 
 test('single rejection returns a post/redirect/get response after the service commits', async (t) => {
   t.mock.method(reviewService, 'decideChanges', async (userId, ids, action) => {
@@ -70,6 +71,11 @@ test('review refresh removes rejected findings and still renders their audit ent
     original_name: 'customers.xlsx',
     uploaded_at: new Date('2026-01-01T00:00:00Z')
   }]);
+  t.mock.method(uploadModel, 'getUploadForUser', async (userId, uploadId) => {
+    assert.equal(userId, 7);
+    assert.equal(uploadId, 54);
+    return { id: uploadId, worksheets: [] };
+  });
   t.mock.method(reviewModel, 'getSummary', async () => ({
     pending_count: 0,
     approved_count: 0,
@@ -108,4 +114,70 @@ test('review refresh removes rejected findings and still renders their audit ent
   assert.equal(rendered.locals.audit[0].action, 'rejected');
   assert.equal(rendered.locals.audit[0].displayOriginal, 'before');
   assert.equal(rendered.locals.audit[0].displayProposed, 'after');
+});
+
+test('upload-specific review validates ownership directly instead of relying on the selector rows', async (t) => {
+  t.mock.method(reviewModel, 'listUploads', async () => []);
+  t.mock.method(uploadModel, 'getUploadForUser', async (userId, uploadId) => {
+    assert.equal(userId, 7);
+    assert.equal(uploadId, 54);
+    return { id: 54, worksheets: [] };
+  });
+  t.mock.method(reviewModel, 'getSummary', async () => ({
+    pending_count: 0,
+    approved_count: 0,
+    rejected_count: 0,
+    requires_review_count: 0
+  }));
+  t.mock.method(reviewModel, 'listChanges', async () => ({
+    changes: [],
+    total: 0,
+    page: 1,
+    pageCount: 1
+  }));
+  t.mock.method(reviewModel, 'listRecentAudit', async () => []);
+
+  let rendered;
+  await reviewController.getDashboard({
+    query: { upload: '54' },
+    session: { user: { id: 7 } }
+  }, {
+    render(view, locals) {
+      rendered = { view, locals };
+    }
+  }, (error) => {
+    if (error) throw error;
+  });
+
+  assert.equal(rendered.view, 'review');
+  assert.equal(rendered.locals.selectedUploadId, 54);
+});
+
+test('upload-specific review returns not found for an upload owned by another user', async (t) => {
+  t.mock.method(reviewModel, 'listUploads', async () => []);
+  t.mock.method(uploadModel, 'getUploadForUser', async () => null);
+  const response = {
+    statusCode: null,
+    view: null,
+    locals: null,
+    status(statusCode) {
+      this.statusCode = statusCode;
+      return this;
+    },
+    render(view, locals) {
+      this.view = view;
+      this.locals = locals;
+      return this;
+    }
+  };
+
+  await reviewController.getDashboard({
+    query: { upload: '54' },
+    session: { user: { id: 7 } }
+  }, response, (error) => {
+    if (error) throw error;
+  });
+
+  assert.equal(response.statusCode, 404);
+  assert.equal(response.view, 'error');
 });

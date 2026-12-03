@@ -15,6 +15,7 @@ const {
   STANDARD_FIELDS
 } = require('../services/columnMappingService');
 const excelStreamService = require('../services/excelStreamService');
+const fileStorageService = require('../services/fileStorageService');
 
 const uploadsDirectory = storagePaths.uploads;
 const PAGE_SIZE = 10;
@@ -36,6 +37,8 @@ async function getUploads(req, res, options = {}) {
     search
   });
   const pageCount = Math.max(1, Math.ceil(result.total / PAGE_SIZE));
+  const fileStorageSchemaReady = !req.app || req.app.locals.fileStorageSchemaReady !== false;
+  const fileStorageConfigurationError = req.app && req.app.locals.fileStorageConfigurationError;
   res.render('uploads', {
     title: 'Excel Upload',
     activePage: 'uploads',
@@ -45,7 +48,13 @@ async function getUploads(req, res, options = {}) {
     search,
     uploadToken: crypto.randomUUID(),
     uploadIdempotencyReady,
-    errorMessage: options.errorMessage || (uploadIdempotencyReady ? null : UPLOAD_IDEMPOTENCY_MIGRATION_MESSAGE),
+    fileStorageSchemaReady,
+    fileStorageConfigurationError,
+    errorMessage: options.errorMessage
+      || (!fileStorageSchemaReady
+        ? 'Apply database/vercel-blob-private-storage.sql and restart the app before uploading or previewing workbooks.'
+        : fileStorageConfigurationError
+          || (uploadIdempotencyReady ? null : UPLOAD_IDEMPOTENCY_MIGRATION_MESSAGE)),
     successMessage: options.successMessage || null
   });
 }
@@ -92,10 +101,28 @@ async function postUpload(req, res, next) {
   }
 
   let connection;
+  let uploadedBlobPath = null;
+  let preserveLocalFile = true;
   try {
     const extension = path.extname(req.file.originalname).toLowerCase();
     const worksheets = await getWorkbookSummary(req.file.path);
     const originalName = path.basename(req.file.originalname.replace(/\\/g, '/')).replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 255);
+    const storageProvider = fileStorageService.getWriteProvider();
+    const storageMetadata = storageProvider === 'vercel_blob'
+      ? await fileStorageService.uploadPrivateFile(
+        req.file.path,
+        `uploads/${req.file.filename}`,
+        fileStorageService.contentTypeFor(req.file.filename)
+      )
+      : {
+        storageProvider: 'local',
+        blobPathname: null,
+        contentType: fileStorageService.contentTypeFor(req.file.filename)
+      };
+    if (storageProvider === 'vercel_blob') {
+      uploadedBlobPath = storageMetadata.blobPathname;
+      preserveLocalFile = false;
+    }
     connection = await pool.getConnection();
     await connection.beginTransaction();
     await uploadModel.createUpload(connection, {
@@ -104,6 +131,9 @@ async function postUpload(req, res, next) {
       storedName: req.file.filename,
       extension: extension.slice(1),
       size: req.file.size,
+      storageProvider: storageMetadata.storageProvider,
+      blobPathname: storageMetadata.blobPathname,
+      contentType: storageMetadata.contentType,
       worksheets,
       submissionToken
     });
@@ -119,6 +149,13 @@ async function postUpload(req, res, next) {
       }
     }
     await removeRejectedUpload(req.file.path);
+    if (uploadedBlobPath) {
+      try {
+        await fileStorageService.deletePrivateBlob(uploadedBlobPath);
+      } catch (cleanupError) {
+        console.error('Unable to remove an unregistered private workbook:', cleanupError.code || cleanupError.message);
+      }
+    }
     if (error.code === 'ER_DUP_ENTRY') {
       try {
         const existingUploadId = await uploadModel.getUploadIdBySubmissionToken(
@@ -133,12 +170,16 @@ async function postUpload(req, res, next) {
         return next(lookupError);
       }
     }
+    if (error instanceof fileStorageService.FileStorageConfigurationError) {
+      return getUploads(req, res, { errorMessage: error.message });
+    }
     if (error instanceof WorkbookValidationError) {
       return getUploads(req, res, { errorMessage: error.message });
     }
     next(error);
   } finally {
     if (connection) connection.release();
+    if (!preserveLocalFile) await removeRejectedUpload(req.file.path);
   }
 }
 
@@ -171,40 +212,44 @@ async function getUploadPreview(req, res, next, options = {}) {
       });
     }
 
-    const filePath = path.resolve(uploadsDirectory, upload.stored_name);
-    if (!filePath.startsWith(`${uploadsDirectory}${path.sep}`)) {
-      throw new Error('Stored upload path is invalid.');
-    }
-    const preview = await getWorksheetPreview(filePath, worksheetIndex);
-    const mappingData = await excelStreamService.getWorksheetMappingData(
-      filePath,
-      worksheetIndex,
-      Number(worksheet.columnCount)
-    );
-    const mappingSchemaReady = req.app.locals.mappingSchemaReady !== false;
-    const savedConfigs = mappingSchemaReady
-      ? await columnMappingModel.listRecentMappingsForUser(req.session.user.id)
-      : [];
-    const savedMapping = options.mappingOverride
-      ? options.mappingOverride
-      : getSavedMapping(mappingData.headers, savedConfigs);
-    const mappingReview = buildMappingReview(
-      mappingData.headers,
-      mappingData.samplesByColumn,
-      savedMapping,
-      !options.mappingOverride && Boolean(savedMapping)
-    );
-    res.render('upload-preview', {
-      title: upload.original_name,
-      activePage: 'uploads',
-      upload,
-      worksheet,
-      preview,
-      mappingReview,
-      mappingSchemaReady,
-      standardFields: STANDARD_FIELDS,
-      mappingErrorMessage: options.errorMessage || null
+    const storedFile = await fileStorageService.materializeStoredFile(upload, {
+      localDirectory: uploadsDirectory,
+      localName: upload.stored_name
     });
+    try {
+      const preview = await getWorksheetPreview(storedFile.filePath, worksheetIndex);
+      const mappingData = await excelStreamService.getWorksheetMappingData(
+        storedFile.filePath,
+        worksheetIndex,
+        Number(worksheet.columnCount)
+      );
+      const mappingSchemaReady = req.app.locals.mappingSchemaReady !== false;
+      const savedConfigs = mappingSchemaReady
+        ? await columnMappingModel.listRecentMappingsForUser(req.session.user.id)
+        : [];
+      const savedMapping = options.mappingOverride
+        ? options.mappingOverride
+        : getSavedMapping(mappingData.headers, savedConfigs);
+      const mappingReview = buildMappingReview(
+        mappingData.headers,
+        mappingData.samplesByColumn,
+        savedMapping,
+        !options.mappingOverride && Boolean(savedMapping)
+      );
+      res.render('upload-preview', {
+        title: upload.original_name,
+        activePage: 'uploads',
+        upload,
+        worksheet,
+        preview,
+        mappingReview,
+        mappingSchemaReady,
+        standardFields: STANDARD_FIELDS,
+        mappingErrorMessage: options.errorMessage || null
+      });
+    } finally {
+      await storedFile.cleanup();
+    }
   } catch (error) {
     next(error);
   }
@@ -238,15 +283,20 @@ async function postSaveColumnMapping(req, res, next) {
       });
     }
 
-    const filePath = path.resolve(uploadsDirectory, upload.stored_name);
-    if (!filePath.startsWith(`${uploadsDirectory}${path.sep}`)) {
-      throw new Error('Stored upload path is invalid.');
+    const storedFile = await fileStorageService.materializeStoredFile(upload, {
+      localDirectory: uploadsDirectory,
+      localName: upload.stored_name
+    });
+    let mappingData;
+    try {
+      mappingData = await excelStreamService.getWorksheetMappingData(
+        storedFile.filePath,
+        worksheetIndex,
+        Number(worksheet.columnCount)
+      );
+    } finally {
+      await storedFile.cleanup();
     }
-    const mappingData = await excelStreamService.getWorksheetMappingData(
-      filePath,
-      worksheetIndex,
-      Number(worksheet.columnCount)
-    );
     let mappings;
     try {
       mappings = parseSubmittedMapping(req.body.mappingJson, mappingData.headers.length);

@@ -122,6 +122,8 @@ test('upload and worksheet preview screens render with empty and populated state
     csrfToken: 'token',
     uploadToken: '123e4567-e89b-42d3-a456-426614174000',
     uploadIdempotencyReady: true,
+    fileStorageSchemaReady: true,
+    fileStorageConfigurationError: null,
     currentUser: { username: 'analyst', email: 'analyst@example.com' },
     notice: null
   };

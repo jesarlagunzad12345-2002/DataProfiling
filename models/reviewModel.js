@@ -340,7 +340,8 @@ async function getChangesForUpdate(connection, userId, ids) {
 
 async function lockUpload(connection, userId, uploadId) {
   const [rows] = await connection.execute(
-    `SELECT id, stored_name, file_extension
+    `SELECT id, stored_name, file_extension, file_size,
+            storage_provider, blob_pathname, content_type
      FROM uploads WHERE id = ? AND user_id = ? FOR UPDATE`,
     [uploadId, userId]
   );

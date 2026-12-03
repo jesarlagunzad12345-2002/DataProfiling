@@ -9,6 +9,8 @@ const uploadController = require('../controllers/uploadController');
 const uploadModel = require('../models/uploadModel');
 const columnMappingModel = require('../models/columnMappingModel');
 const excelStreamService = require('../services/excelStreamService');
+const fileStorageService = require('../services/fileStorageService');
+const storagePaths = require('../config/storagePaths');
 const { isAllowedWorkbookType } = require('../middleware/upload');
 
 test('only accepts workbook extensions paired with their expected Excel MIME type', () => {
@@ -77,11 +79,136 @@ test('a repeated upload submission token does not create another upload record',
     if (error) throw error;
   });
 
-  assert.equal(insertedParameters[5], submissionToken);
+  assert.equal(insertedParameters[8], submissionToken);
   assert.equal(rollbackCount, 1);
   assert.equal(redirectPath, '/uploads');
   assert.match(req.session.notice, /already received/);
   await assert.rejects(fs.access(filePath), { code: 'ENOENT' });
+});
+
+test('stores new workbooks in private Blob and records its pathname in MySQL', async (t) => {
+  const tempDirectory = await fs.mkdtemp(path.join(os.tmpdir(), 'upload-private-blob-test-'));
+  t.after(() => fs.rm(tempDirectory, { recursive: true, force: true }));
+  const filePath = path.join(tempDirectory, 'incoming.xlsx');
+  const workbook = new ExcelJS.Workbook();
+  workbook.addWorksheet('Customers').addRow(['Company']);
+  await workbook.xlsx.writeFile(filePath);
+  const stats = await fs.stat(filePath);
+  const connectionCalls = [];
+  let redirectPath;
+  const blobMetadata = {
+    storageProvider: 'vercel_blob',
+    blobPathname: 'uploads/11111111-1111-4111-8111-111111111111.xlsx',
+    contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    fileSize: stats.size
+  };
+  const connection = {
+    async beginTransaction() {},
+    async execute(sql, parameters) {
+      connectionCalls.push({ sql, parameters });
+      return [{ insertId: 54 }, []];
+    },
+    async commit() {},
+    async rollback() {},
+    release() {}
+  };
+  t.mock.method(fileStorageService, 'getWriteProvider', () => 'vercel_blob');
+  t.mock.method(fileStorageService, 'uploadPrivateFile', async (sourcePath, pathname, contentType) => {
+    assert.equal(sourcePath, filePath);
+    assert.match(pathname, /^uploads\/[0-9a-f-]{36}\.xlsx$/i);
+    assert.equal(contentType, blobMetadata.contentType);
+    return blobMetadata;
+  });
+  t.mock.method(fileStorageService, 'deletePrivateBlob', async () => {});
+  t.mock.method(pool, 'getConnection', async () => connection);
+
+  const req = {
+    file: {
+      path: filePath,
+      originalname: 'customers.xlsx',
+      filename: '11111111-1111-4111-8111-111111111111.xlsx',
+      size: stats.size
+    },
+    body: { uploadToken: '123e4567-e89b-42d3-a456-426614174000' },
+    session: { user: { id: 7 } }
+  };
+  const res = {
+    redirect(location) { redirectPath = location; }
+  };
+
+  await uploadController.postUpload(req, res, (error) => {
+    if (error) throw error;
+  });
+
+  assert.equal(redirectPath, '/uploads');
+  assert.match(connectionCalls[0].sql, /storage_provider, blob_pathname, content_type/);
+  assert.deepEqual(connectionCalls[0].parameters.slice(5, 8), [
+    'vercel_blob',
+    blobMetadata.blobPathname,
+    blobMetadata.contentType
+  ]);
+  assert.equal(connectionCalls[0].parameters[4], stats.size);
+  await assert.rejects(fs.access(filePath), { code: 'ENOENT' });
+});
+
+test('previews a Blob-backed workbook only after storage materialization', async (t) => {
+  const tempDirectory = await fs.mkdtemp(path.join(os.tmpdir(), 'upload-preview-blob-test-'));
+  t.after(() => fs.rm(tempDirectory, { recursive: true, force: true }));
+  const filePath = path.join(tempDirectory, 'source.xlsx');
+  const workbook = new ExcelJS.Workbook();
+  workbook.addWorksheet('Customers').addRow(['Company']);
+  workbook.worksheets[0].addRow(['Acme']);
+  await workbook.xlsx.writeFile(filePath);
+  const upload = {
+    id: 54,
+    original_name: 'customers.xlsx',
+    stored_name: '11111111-1111-4111-8111-111111111111.xlsx',
+    storage_provider: 'vercel_blob',
+    blob_pathname: 'uploads/11111111-1111-4111-8111-111111111111.xlsx',
+    worksheets: [{
+      worksheet_index: 0,
+      name: 'Customers',
+      rowCount: 2,
+      columnCount: 1
+    }]
+  };
+  let cleaned = false;
+  t.mock.method(uploadModel, 'getUploadForUser', async (userId, uploadId) => {
+    assert.equal(userId, 7);
+    assert.equal(uploadId, 54);
+    return upload;
+  });
+  t.mock.method(fileStorageService, 'materializeStoredFile', async (record, options) => {
+    assert.equal(record.blob_pathname, upload.blob_pathname);
+    assert.deepEqual(options, {
+      localDirectory: storagePaths.uploads,
+      localName: upload.stored_name
+    });
+    return {
+      filePath,
+      async cleanup() { cleaned = true; }
+    };
+  });
+  t.mock.method(excelStreamService, 'getWorksheetMappingData', async () => ({
+    headers: ['Company'],
+    samplesByColumn: [['Acme']]
+  }));
+  let rendered;
+
+  await uploadController.getUploadPreview({
+    params: { uploadId: '54', worksheetIndex: '0' },
+    session: { user: { id: 7 } },
+    app: { locals: { mappingSchemaReady: false } }
+  }, {
+    render(view, locals) { rendered = { view, locals }; }
+  }, (error) => {
+    if (error) throw error;
+  });
+
+  assert.equal(rendered.view, 'upload-preview');
+  assert.equal(rendered.locals.upload.id, 54);
+  assert.equal(rendered.locals.preview.rows[1][0], 'Acme');
+  assert.equal(cleaned, true);
 });
 
 test('a previously saved submission redirects before it can hit the upload rate limit', async (t) => {
@@ -125,6 +252,10 @@ test('saving a worksheet mapping persists the selected fields and continues to p
     assert.equal(columnCount, 2);
     return { headers: ['Email', 'Phone'] };
   });
+  t.mock.method(fileStorageService, 'materializeStoredFile', async () => ({
+    filePath: path.join(os.tmpdir(), 'unused-mapping-test.xlsx'),
+    async cleanup() {}
+  }));
   t.mock.method(columnMappingModel, 'saveApprovedMapping', async (mapping) => {
     Object.assign(savedMapping, mapping);
   });

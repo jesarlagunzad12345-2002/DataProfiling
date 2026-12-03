@@ -1,6 +1,7 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const os = require('node:os');
 const { pool } = require('../config/database');
 const manipulationModel = require('../models/manipulationModel');
 const profilingModel = require('../models/profilingModel');
@@ -10,6 +11,7 @@ const storagePaths = require('../config/storagePaths');
 const { validatePhone } = require('./phoneService');
 const { standardizeCountry } = require('./countryService');
 const { parseAddress } = require('./addressParser');
+const fileStorageService = require('./fileStorageService');
 
 const uploadsDirectory = storagePaths.uploads;
 const DEFAULT_WORKING_DIRECTORY = storagePaths.workingCopies;
@@ -477,9 +479,10 @@ async function syncUpload(userId, upload, workingDirectory = DEFAULT_WORKING_DIR
   }
 
   const job = await manipulationModel.getJobForUpload(userId, upload.id);
-  const workbookPath = job
-    ? getWorkingPath(workingDirectory, job.working_name)
-    : getPrivatePath(uploadsDirectory, upload.stored_name);
+  let storedWorkbook;
+  const storageRecord = job || upload;
+  const localDirectory = job ? workingDirectory : uploadsDirectory;
+  const localName = job ? job.working_name : upload.stored_name;
   const headersBySheet = new Map();
   let cursor = { historyId: 0, row: 0, columnIndex: -1 };
   while (true) {
@@ -488,9 +491,15 @@ async function syncUpload(userId, upload, workingDirectory = DEFAULT_WORKING_DIR
     const items = [];
     for (const change of changes) {
       if (!headersBySheet.has(change.worksheet_index)) {
+        if (!storedWorkbook) {
+          storedWorkbook = await fileStorageService.materializeStoredFile(storageRecord, {
+            localDirectory,
+            localName
+          });
+        }
         headersBySheet.set(
           change.worksheet_index,
-          await wordService.getWorksheetHeaders(workbookPath, Number(change.worksheet_index))
+          await wordService.getWorksheetHeaders(storedWorkbook.filePath, Number(change.worksheet_index))
         );
       }
       const headers = headersBySheet.get(change.worksheet_index);
@@ -523,6 +532,7 @@ async function syncUpload(userId, upload, workingDirectory = DEFAULT_WORKING_DIR
     };
     if (changes.length < IMPORT_PAGE_SIZE) break;
   }
+  if (storedWorkbook) await storedWorkbook.cleanup();
   return { importedCandidates: insertedCandidates };
 }
 
@@ -609,6 +619,10 @@ async function decideChanges(
   const connection = await pool.getConnection();
   let transactionStarted = false;
   let tempPath = null;
+  let storedWorkbook = null;
+  let operationDirectory = workingDirectory;
+  let newBlobPath = null;
+  let previousBlobPath = null;
   const fileState = { installed: false, originalMoved: false };
   let committed = false;
 
@@ -670,21 +684,23 @@ async function decideChanges(
       const extension = lockedUpload.file_extension === 'xls' ? '.xls' : '.xlsx';
       let job = await manipulationModel.getJobForUpdate(connection, userId, uploadId);
       const workingName = job ? job.working_name : `${crypto.randomUUID()}${extension}`;
-      const finalPath = getWorkingPath(workingDirectory, workingName);
-      const sourcePath = job
-        ? finalPath
-        : getPrivatePath(uploadsDirectory, lockedUpload.stored_name);
-      try {
-        await fs.access(sourcePath);
-      } catch (error) {
-        if (error.code === 'ENOENT') {
-          throw new ReviewValidationError('The saved workbook is no longer available in server storage. Re-upload it before approving changes.', 409);
-        }
-        throw error;
+      const storageRecord = job || lockedUpload;
+      const useBlobStorage = job
+        ? job.storage_provider === 'vercel_blob'
+        : lockedUpload.storage_provider === 'vercel_blob'
+          || fileStorageService.getWriteProvider() === 'vercel_blob';
+      previousBlobPath = job && job.blob_pathname;
+      if (useBlobStorage) {
+        operationDirectory = await fs.mkdtemp(path.join(os.tmpdir(), 'clearsheet-review-'));
       }
+      const finalPath = getWorkingPath(operationDirectory, workingName);
+      storedWorkbook = await fileStorageService.materializeStoredFile(storageRecord, {
+        localDirectory: job ? workingDirectory : uploadsDirectory,
+        localName: job ? job.working_name : lockedUpload.stored_name
+      });
       let state;
       try {
-        state = await wordService.loadWorkbook(sourcePath);
+        state = await wordService.loadWorkbook(storedWorkbook.filePath);
       } catch (error) {
         if (error instanceof wordService.WordManipulationValidationError) {
           throw new ReviewValidationError(`${error.message} Re-upload the workbook if its stored copy is unavailable or damaged.`);
@@ -707,16 +723,33 @@ async function decideChanges(
       for (const [worksheetIndex, worksheetChanges] of changesByWorksheet) {
         wordService.setCellValues(state, worksheetIndex, worksheetChanges);
       }
-      tempPath = path.join(workingDirectory, `.${crypto.randomUUID()}${extension}`);
+      tempPath = path.join(operationDirectory, `.${crypto.randomUUID()}${extension}`);
       await wordService.writeWorkbook(state, tempPath);
 
+      let storageMetadata = {
+        storageProvider: 'local',
+        blobPathname: null,
+        contentType: fileStorageService.contentTypeFor(workingName),
+        fileSize: (await fs.stat(tempPath)).size
+      };
+      if (useBlobStorage) {
+        storageMetadata = await fileStorageService.uploadPrivateFile(
+          tempPath,
+          `working-copies/${crypto.randomUUID()}${extension}`,
+          fileStorageService.contentTypeFor(workingName)
+        );
+        newBlobPath = storageMetadata.blobPathname;
+      }
       if (!job) {
         const jobId = await manipulationModel.createJob(connection, {
           userId,
           uploadId,
-          workingName
+          workingName,
+          ...storageMetadata
         });
         job = { id: jobId, revision: 0 };
+      } else if (useBlobStorage) {
+        await manipulationModel.updateJobStorage(connection, job.id, storageMetadata);
       }
       const currentRevision = Number(job.revision);
       if (!Number.isSafeInteger(currentRevision) || currentRevision < 0
@@ -724,13 +757,15 @@ async function decideChanges(
         throw new Error('The working-copy revision is outside the supported range.');
       }
       await manipulationModel.updateJobRevision(connection, job.id, currentRevision + 1);
-      await installWorkingCopy(
-        tempPath,
-        finalPath,
-        path.join(workingDirectory, `.${crypto.randomUUID()}.bak`),
-        fileState
-      );
-      tempPath = null;
+      if (!useBlobStorage) {
+        await installWorkingCopy(
+          tempPath,
+          finalPath,
+          path.join(workingDirectory, `.${crypto.randomUUID()}.bak`),
+          fileState
+        );
+        tempPath = null;
+      }
     }
 
     for (const change of changes) {
@@ -769,6 +804,13 @@ async function decideChanges(
         console.error('Unable to remove the previous reviewed workbook backup:', error.message);
       });
     }
+    if (previousBlobPath && previousBlobPath !== newBlobPath) {
+      try {
+        await fileStorageService.deletePrivateBlob(previousBlobPath);
+      } catch (error) {
+        console.error('Unable to remove the previous private reviewed workbook:', error.code || error.message);
+      }
+    }
     return { action, affectedCount: changes.length, uploadId };
   } catch (error) {
     if (transactionStarted && !committed) {
@@ -776,6 +818,13 @@ async function decideChanges(
         await connection.rollback();
       } catch (rollbackError) {
         console.error('Review transaction rollback failed:', rollbackError.code || rollbackError.message);
+      }
+      if (newBlobPath && !committed) {
+        try {
+          await fileStorageService.deletePrivateBlob(newBlobPath);
+        } catch (cleanupError) {
+          console.error('Unable to remove an unregistered private reviewed workbook:', cleanupError.code || cleanupError.message);
+        }
       }
     }
     if (!committed && (fileState.installed || fileState.originalMoved)) {
@@ -787,10 +836,14 @@ async function decideChanges(
     }
     throw error;
   } finally {
+    if (storedWorkbook) await storedWorkbook.cleanup();
     if (tempPath) {
       await fs.unlink(tempPath).catch((error) => {
         if (error.code !== 'ENOENT') console.error('Unable to remove a temporary reviewed workbook:', error.message);
       });
+    }
+    if (operationDirectory !== workingDirectory) {
+      await fs.rm(operationDirectory, { recursive: true, force: true });
     }
     connection.release();
   }

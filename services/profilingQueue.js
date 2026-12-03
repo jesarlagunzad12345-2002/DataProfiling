@@ -1,6 +1,8 @@
 const profilingModel = require('../models/profilingModel');
 const { profileWorksheet } = require('./profilingService');
 const { WorkbookValidationError } = require('./excelService');
+const storagePaths = require('../config/storagePaths');
+const fileStorageService = require('./fileStorageService');
 
 const MAX_PENDING_JOBS = 10;
 const pendingJobs = [];
@@ -11,9 +13,19 @@ async function runNextJob() {
   processing = true;
   const job = pendingJobs.shift();
 
+  let storedFile;
   try {
     await profilingModel.markRunProcessing(job.runId);
-    await profileWorksheet(job);
+    if (job.upload) {
+      storedFile = await fileStorageService.materializeStoredFile(job.upload, {
+        localDirectory: storagePaths.uploads,
+        localName: job.upload.stored_name
+      });
+    }
+    await profileWorksheet({
+      ...job,
+      filePath: storedFile ? storedFile.filePath : job.filePath
+    });
   } catch (error) {
     console.error(JSON.stringify({
       event: 'profiling_run_failed',
@@ -35,6 +47,7 @@ async function runNextJob() {
       }));
     }
   } finally {
+    if (storedFile) await storedFile.cleanup();
     processing = false;
     setImmediate(runNextJob);
   }

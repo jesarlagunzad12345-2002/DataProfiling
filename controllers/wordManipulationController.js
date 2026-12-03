@@ -1,9 +1,9 @@
-const path = require('node:path');
 const uploadModel = require('../models/uploadModel');
 const manipulationModel = require('../models/manipulationModel');
 const wordService = require('../services/wordManipulationService');
 const persistenceService = require('../services/manipulationPersistenceService');
 const storagePaths = require('../config/storagePaths');
+const fileStorageService = require('../services/fileStorageService');
 
 const uploadsDirectory = storagePaths.uploads;
 const workingDirectory = storagePaths.workingCopies;
@@ -18,14 +18,6 @@ function parseSource(value) {
   if (!Number.isSafeInteger(uploadId) || uploadId < 1
     || !Number.isSafeInteger(worksheetIndex) || worksheetIndex < 0) return null;
   return { uploadId, worksheetIndex, key: `${uploadId}:${worksheetIndex}` };
-}
-
-function getPrivateFilePath(directory, name) {
-  const filePath = path.resolve(directory, name);
-  if (!filePath.startsWith(`${directory}${path.sep}`)) {
-    throw new Error('Stored workbook path is invalid.');
-  }
-  return filePath;
 }
 
 function parseJson(value, fallback) {
@@ -103,14 +95,24 @@ async function getSelectedSource(userId, sourceValue) {
   if (!upload || !worksheet) return null;
 
   const job = await manipulationModel.getJobForUpload(userId, source.uploadId);
-  const filePath = job
-    ? getPrivateFilePath(workingDirectory, job.working_name)
-    : getPrivateFilePath(uploadsDirectory, upload.stored_name);
-  const [headers, history, canUndo] = await Promise.all([
-    wordService.getWorksheetHeaders(filePath, source.worksheetIndex),
-    manipulationModel.listRecentHistory(userId, source.uploadId, MAX_HISTORY_ITEMS),
-    manipulationModel.hasUndoableHistory(userId, source.uploadId)
-  ]);
+  const storageRecord = job || upload;
+  const storedFile = await fileStorageService.materializeStoredFile(storageRecord, {
+    localDirectory: job ? workingDirectory : uploadsDirectory,
+    localName: job ? job.working_name : upload.stored_name
+  });
+  let headers;
+  let history;
+  let canUndo;
+  try {
+    [headers, history, canUndo] = await Promise.all([
+      wordService.getWorksheetHeaders(storedFile.filePath, source.worksheetIndex),
+      manipulationModel.listRecentHistory(userId, source.uploadId, MAX_HISTORY_ITEMS),
+      manipulationModel.hasUndoableHistory(userId, source.uploadId)
+    ]);
+  } catch (error) {
+    await storedFile.cleanup();
+    throw error;
+  }
   const columnChoices = headers.map((header, index) => {
     const letters = wordService.columnToLetters(index);
     return {
@@ -125,7 +127,9 @@ async function getSelectedSource(userId, sourceValue) {
     worksheet,
     key: source.key,
     revision: job ? String(job.revision) : '0',
-    filePath,
+    filePath: storedFile.filePath,
+    storageRecord,
+    cleanup: storedFile.cleanup,
     columnChoices,
     history,
     canUndo
@@ -141,50 +145,56 @@ async function renderTool(req, res, {
   statusCode = 200
 } = {}) {
   const sources = await manipulationModel.listSources(req.session.user.id);
+  let ownsSelectedSource = false;
   const selectedSource = sourceOverride !== undefined
     ? sourceOverride
     : sourceValue
       ? await getSelectedSource(req.session.user.id, sourceValue)
       : null;
-  const history = selectedSource ? selectedSource.history : [];
-  for (const item of history) {
-    item.parameters_json = parseJson(item.parameters_json, {});
-    item.displayOperation = item.operation === 'undo'
-      ? 'Undo operation'
-      : wordService.getOperationLabel(item.operation) || item.operation;
-    item.cellChanges = await manipulationModel.listHistoryChanges(req.session.user.id, item.id, MAX_HISTORY_CELLS);
-    item.cellChanges = item.cellChanges.map((change) => ({
-      ...change,
-      original_value: parseJson(change.original_value_json, ''),
-      modified_value: parseJson(change.modified_value_json, '')
-    }));
+  ownsSelectedSource = sourceOverride === undefined && Boolean(selectedSource);
+  try {
+    const history = selectedSource ? selectedSource.history : [];
+    for (const item of history) {
+      item.parameters_json = parseJson(item.parameters_json, {});
+      item.displayOperation = item.operation === 'undo'
+        ? 'Undo operation'
+        : wordService.getOperationLabel(item.operation) || item.operation;
+      item.cellChanges = await manipulationModel.listHistoryChanges(req.session.user.id, item.id, MAX_HISTORY_CELLS);
+      item.cellChanges = item.cellChanges.map((change) => ({
+        ...change,
+        original_value: parseJson(change.original_value_json, ''),
+        modified_value: parseJson(change.modified_value_json, '')
+      }));
+    }
+    res.status(statusCode).render('word-manipulation', {
+      title: 'Word Manipulation',
+      activePage: 'word-manipulation',
+      sources,
+      selectedSource,
+      errorMessage,
+      preview,
+      submitted,
+      operationLabels: Object.entries({
+        removeFirst: 'Remove first word',
+        removeCenter: 'Remove center word',
+        removeLast: 'Remove last word',
+        removeAll: 'Remove all words',
+        addFirst: 'Add first word',
+        addCenter: 'Add center word',
+        addLast: 'Add last word',
+        findReplace: 'Find and replace',
+        removeExtraSpaces: 'Remove extra spaces',
+        removeLeadingSpaces: 'Remove leading spaces',
+        removeTrailingSpaces: 'Remove trailing spaces',
+        removeSpecialCharacters: 'Remove special characters',
+        uppercase: 'Convert to uppercase',
+        lowercase: 'Convert to lowercase',
+        properCase: 'Convert to proper case'
+      }).map(([value, label]) => ({ value, label }))
+    });
+  } finally {
+    if (ownsSelectedSource) await selectedSource.cleanup();
   }
-  res.status(statusCode).render('word-manipulation', {
-    title: 'Word Manipulation',
-    activePage: 'word-manipulation',
-    sources,
-    selectedSource,
-    errorMessage,
-    preview,
-    submitted,
-    operationLabels: Object.entries({
-      removeFirst: 'Remove first word',
-      removeCenter: 'Remove center word',
-      removeLast: 'Remove last word',
-      removeAll: 'Remove all words',
-      addFirst: 'Add first word',
-      addCenter: 'Add center word',
-      addLast: 'Add last word',
-      findReplace: 'Find and replace',
-      removeExtraSpaces: 'Remove extra spaces',
-      removeLeadingSpaces: 'Remove leading spaces',
-      removeTrailingSpaces: 'Remove trailing spaces',
-      removeSpecialCharacters: 'Remove special characters',
-      uppercase: 'Convert to uppercase',
-      lowercase: 'Convert to lowercase',
-      properCase: 'Convert to proper case'
-    }).map(([value, label]) => ({ value, label }))
-  });
 }
 
 async function getTool(req, res) {
@@ -192,13 +202,17 @@ async function getTool(req, res) {
   const selectedSource = sourceValue
     ? await getSelectedSource(req.session.user.id, sourceValue)
     : null;
-  await renderTool(req, res, {
-    sourceValue,
-    selectedSource,
-    errorMessage: sourceValue && !selectedSource
-      ? 'The selected workbook or worksheet is not available in your account.'
-      : null
-  });
+  try {
+    await renderTool(req, res, {
+      sourceValue,
+      selectedSource,
+      errorMessage: sourceValue && !selectedSource
+        ? 'The selected workbook or worksheet is not available in your account.'
+        : null
+    });
+  } finally {
+    if (selectedSource) await selectedSource.cleanup();
+  }
 }
 
 async function getWorksheetGrid(req, res) {
@@ -215,27 +229,34 @@ async function getWorksheetGrid(req, res) {
     return res.status(404).json({ error: 'The selected worksheet is not available in your account.' });
   }
   const job = await manipulationModel.getJobForUpload(req.session.user.id, uploadId);
-  const filePath = job
-    ? getPrivateFilePath(workingDirectory, job.working_name)
-    : getPrivateFilePath(uploadsDirectory, upload.stored_name);
+  const storageRecord = job || upload;
+  const storedFile = await fileStorageService.materializeStoredFile(storageRecord, {
+    localDirectory: job ? workingDirectory : uploadsDirectory,
+    localName: job ? job.working_name : upload.stored_name
+  });
   const parsePage = (value) => {
     const page = /^\d+$/.test(value || '') ? Number(value) : 1;
     return Number.isSafeInteger(page) && page > 0 ? page : 1;
   };
-  const grid = await wordService.getWorksheetGrid(filePath, worksheetIndex, {
-    rowPage: parsePage(req.query.rowPage),
-    columnPage: parsePage(req.query.columnPage)
-  });
-  res.json({ ...grid, revision: job ? String(job.revision) : '0' });
+  try {
+    const grid = await wordService.getWorksheetGrid(storedFile.filePath, worksheetIndex, {
+      rowPage: parsePage(req.query.rowPage),
+      columnPage: parsePage(req.query.columnPage)
+    });
+    res.json({ ...grid, revision: job ? String(job.revision) : '0' });
+  } finally {
+    await storedFile.cleanup();
+  }
 }
 
 async function postPreview(req, res) {
   const source = parseSource(req.body.source);
+  let selectedSource;
   try {
     if (!source) {
       throw new wordService.WordManipulationValidationError('Select an uploaded worksheet first.');
     }
-    const selectedSource = await getSelectedSource(req.session.user.id, source.key);
+    selectedSource = await getSelectedSource(req.session.user.id, source.key);
     if (!selectedSource) {
       throw new wordService.WordManipulationValidationError('The selected workbook or worksheet is not available in your account.');
     }
@@ -258,7 +279,7 @@ async function postPreview(req, res) {
     preview.parameters = parameters;
     preview.source = source.key;
     preview.revision = expectedRevision;
-    return renderTool(req, res, {
+    return await renderTool(req, res, {
       sourceValue: source.key,
       selectedSource,
       preview,
@@ -275,16 +296,19 @@ async function postPreview(req, res) {
       });
     }
     throw error;
+  } finally {
+    if (selectedSource) await selectedSource.cleanup();
   }
 }
 
 async function postApply(req, res) {
   const source = parseSource(req.body.source);
+  let selectedSource;
   try {
     if (!source) {
       throw new wordService.WordManipulationValidationError('Select an uploaded worksheet first.');
     }
-    const selectedSource = await getSelectedSource(req.session.user.id, source.key);
+    selectedSource = await getSelectedSource(req.session.user.id, source.key);
     if (!selectedSource) {
       throw new wordService.WordManipulationValidationError('The selected workbook or worksheet is not available in your account.');
     }
@@ -295,12 +319,12 @@ async function postApply(req, res) {
     const operation = typeof req.body.operation === 'string' ? req.body.operation : '';
     const parameters = buildOperationParameters(operation, req.body);
     const selection = parseSelection(req.body.selection);
-    const originalFilePath = getPrivateFilePath(uploadsDirectory, selectedSource.upload.stored_name);
     const result = await persistenceService.stageOperation({
       userId: req.session.user.id,
       uploadId: source.uploadId,
       worksheetIndex: source.worksheetIndex,
-      originalFilePath,
+      originalFilePath: selectedSource.filePath,
+      storageRecord: selectedSource.storageRecord,
       fileExtension: selectedSource.upload.file_extension,
       workingDirectory,
       expectedRevision,
@@ -322,6 +346,8 @@ async function postApply(req, res) {
       });
     }
     throw error;
+  } finally {
+    if (selectedSource) await selectedSource.cleanup();
   }
 }
 
@@ -438,18 +464,31 @@ async function postUndo(req, res) {
     if (!upload) {
       throw new wordService.WordManipulationValidationError('This workbook is not available in your account.');
     }
+    const job = await manipulationModel.getJobForUpload(req.session.user.id, uploadId);
+    if (!job) {
+      throw new wordService.WordManipulationValidationError('There are no applied operations to undo.');
+    }
     const expectedRevision = parseRevision(req.body.expectedRevision);
     if (expectedRevision === null) {
       throw new wordService.WordManipulationValidationError('Reload history before undoing an operation.');
     }
-    const result = await persistenceService.undoLatestOperation({
-      userId: req.session.user.id,
-      uploadId,
-      originalFilePath: getPrivateFilePath(uploadsDirectory, upload.stored_name),
-      fileExtension: upload.file_extension,
-      workingDirectory,
-      expectedRevision
+    const storedFile = await fileStorageService.materializeStoredFile(job, {
+      localDirectory: workingDirectory,
+      localName: job.working_name
     });
+    let result;
+    try {
+      result = await persistenceService.undoLatestOperation({
+        userId: req.session.user.id,
+        uploadId,
+        workingCopyFilePath: storedFile.filePath,
+        fileExtension: upload.file_extension,
+        workingDirectory,
+        expectedRevision
+      });
+    } finally {
+      await storedFile.cleanup();
+    }
     req.session.notice = `Undid the most recent operation affecting ${result.affectedCount.toLocaleString()} cell${result.affectedCount === 1 ? '' : 's'}.`;
     return res.redirect(`/word-manipulation?source=${uploadId}:${result.worksheetIndex}`);
   } catch (error) {

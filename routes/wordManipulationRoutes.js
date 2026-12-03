@@ -1,6 +1,7 @@
 const express = require('express');
 const { requireAuthentication } = require('../middleware/auth');
 const { createOperationLimiter } = require('../middleware/operationLimiter');
+const { requireFileStorageSchema } = require('../middleware/fileStorage');
 const wordManipulationController = require('../controllers/wordManipulationController');
 
 const router = express.Router();
@@ -29,16 +30,18 @@ function requireReviewSchema(req, res, next) {
   next();
 }
 
-router.get('/word-manipulation', requireAuthentication, requireManipulationSchema, wordManipulationController.getTool);
+router.get('/word-manipulation', requireAuthentication, requireFileStorageSchema, requireManipulationSchema, wordManipulationController.getTool);
 router.get(
   '/word-manipulation/worksheet/:uploadId/:worksheetIndex',
   requireAuthentication,
+  requireFileStorageSchema,
   requireManipulationSchema,
   wordManipulationController.getWorksheetGrid
 );
 router.post(
   '/word-manipulation/preview',
   requireAuthentication,
+  requireFileStorageSchema,
   manipulationPreviewLimiter,
   requireManipulationSchema,
   wordManipulationController.postPreview
@@ -47,6 +50,7 @@ router.post(
   '/word-manipulation/apply',
   requireAuthentication,
   manipulationWriteLimiter,
+  requireFileStorageSchema,
   requireManipulationSchema,
   requireReviewSchema,
   wordManipulationController.postApply
@@ -54,12 +58,14 @@ router.post(
 router.get(
   '/word-manipulation/history/:uploadId',
   requireAuthentication,
+  requireFileStorageSchema,
   requireManipulationSchema,
   wordManipulationController.getHistory
 );
 router.get(
   '/word-manipulation/history/:uploadId/:historyId',
   requireAuthentication,
+  requireFileStorageSchema,
   requireManipulationSchema,
   wordManipulationController.getHistoryDetail
 );
@@ -67,6 +73,7 @@ router.post(
   '/word-manipulation/history/:uploadId/undo',
   requireAuthentication,
   manipulationWriteLimiter,
+  requireFileStorageSchema,
   requireManipulationSchema,
   wordManipulationController.postUndo
 );

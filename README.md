@@ -192,7 +192,7 @@ The profiling queue remains process-local and serial; it is bounded to prevent u
 1. Set `NODE_ENV=production`, use HTTPS at the reverse proxy, and set `TRUST_PROXY=true` only when the app is behind a trusted single proxy.
 2. Set a unique random `SESSION_SECRET`; store all environment values in the deployment secret manager, not in source control.
 3. Use a dedicated MySQL account with only required database privileges. Set `DB_SSL=true` for a remote database and configure `DB_SSL_CA` when the server certificate uses a private CA. `DB_SSL_CA` accepts either a local certificate file path or the PEM certificate text, which can be stored as a Vercel environment variable.
-4. Persist `uploads/`, `working-copies/`, and `exports/` on private storage with restrictive filesystem permissions; never expose those directories through the web server.
+4. Keep workbook data on private, durable storage appropriate to the host; never expose uploads, working copies, or exports through the web server.
 5. Apply `database/schema.sql` with a database administrator and configure backups and log retention before accepting production data.
 6. Run `npm ci`, `npm test`, `npm run build`, and `npm audit` during deployment validation.
 
@@ -204,7 +204,11 @@ For an Aiven MySQL service, use the values from its **Connection information** p
 
 If MySQL is unreachable, Vercel still serves the login page with a database-outage notice, but sign-in and data features remain unavailable until the database connection works. An `ECONNREFUSED` error means the configured host/port is refusing connections; verify that Vercel logs show the expected `DB_HOST`, `DB_PORT`, and TLS setting, then check the provider's public-access or trusted-source rules. Do not use `localhost` or expose the database to all IP addresses as a workaround.
 
-Vercel functions do not provide persistent local storage. On Vercel the app uses `/tmp` to avoid writing into the read-only deployment bundle, but those files can disappear between function instances or deployments. File-based features are not production-ready there without migrating uploads, working copies, and exports to persistent object storage. For the complete application, use a host with a persistent private volume, or add an object-storage integration before accepting uploads.
+Vercel functions do not provide persistent local storage. ClearSheet uses private Vercel Blob storage for new uploads, reviewed working copies, and generated exports; Excel processing downloads temporary files into `/tmp` and removes them after use. Apply [`database/vercel-blob-private-storage.sql`](./database/vercel-blob-private-storage.sql) once to an existing database, then restart/redeploy. The migration adds storage provider, pathname, MIME type, and size metadata; existing records default to `local` and are not migrated or deleted. Existing local workbooks remain available only on hosts where their files still exist.
+
+Create and connect a **private** Blob store to the Vercel project, enable Vercel OIDC for the project, and set `BLOB_STORE_ID` in the deployment environment. The SDK obtains the OIDC token at runtime; do not copy it into source files. For local Blob testing, set `FILE_STORAGE_PROVIDER=vercel_blob` and configure `BLOB_READ_WRITE_TOKEN` in the private local `.env`. Local development otherwise defaults to `FILE_STORAGE_PROVIDER=local`. Set `FILE_STORAGE_PROVIDER=local` on a non-Vercel host only when its private filesystem is persistent.
+
+Upload and workbook operations require the storage migration and Blob credentials; when either is missing, upload is disabled and workbook reads/writes fail closed. New uploads retain their original workbook in private storage; review and export operations write separate working/export files. No legacy workbook migration runs automatically.
 
 ## Database tables
 
